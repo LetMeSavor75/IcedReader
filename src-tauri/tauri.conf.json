@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "IcedReader",
+  "mainBinaryName": "IcedReader",
+  "version": "0.22.1",
+  "identifier": "com.icedreader.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "IcedReader",
+        "width": 1120,
+        "height": 780,
+        "minWidth": 800,
+        "minHeight": 520
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: http://icedreader.localhost icedreader:; style-src 'self' 'unsafe-inline' http://icedreader.localhost icedreader:; font-src 'self' data: http://icedreader.localhost icedreader:; frame-src http://icedreader.localhost icedreader:; media-src http://icedreader.localhost icedreader: data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ]
+  }
+}

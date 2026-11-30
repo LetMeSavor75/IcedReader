@@ -1,0 +1,52 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+ui/dist
+dist-ssr
+*.local
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Rust / Tauri
+src-tauri/target
+src-tauri/gen
+target
+
+# Portable runtime data next to the exe (also created under target/debug when developing)
+/data/
+
+# Test artifacts
+/tmp
+*.epub.bak
+fixtures/verify-*.png
+# PDF spike harness output (rendered sample pages for eyeballing)
+*.spike/
+# Transient write directories left by editor/agent tooling (a file being
+# rewritten lands here first, then gets renamed into place). Never commit them;
+# a stale one also makes Vite's watcher throw EBUSY.
+*.tmpdir/
+
+# Local test books next to the repo (keep fixtures/sample.epub)
+*.epub
+!fixtures/*.epub
+*.pdf
+!fixtures/*.pdf
+
+# Codewhale agent runtime state
+.codewhale/

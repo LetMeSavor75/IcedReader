@@ -1,0 +1,1987 @@
+:root {
+  color-scheme: light;
+  --paper: #f6f1e8;
+  --ink: #1f1c18;
+  --muted: #6b645c;
+  --chrome: #2a2724;
+  --chrome-ink: #f3eee6;
+  --line: #3a3530;
+  --accent: #c46a3a;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+#root {
+  position: fixed;
+  inset: 0;
+  background: var(--paper);
+}
+
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workspace {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  display: flex;
+}
+
+.shell.fullscreen .chrome-hotzone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  z-index: 9;
+}
+
+.shell.fullscreen.chrome-on .chrome-hotzone {
+  pointer-events: none;
+}
+
+.shell.fullscreen > .chrome,
+.shell.fullscreen > .font-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  transform: translateY(-110%);
+  transition: transform 0.18s ease;
+}
+
+.shell.fullscreen > .chrome {
+  top: 0;
+}
+
+.shell.fullscreen > .font-bar {
+  top: 52px;
+}
+
+.shell.fullscreen.chrome-on > .chrome,
+.shell.fullscreen.chrome-on > .font-bar {
+  transform: translateY(0);
+}
+
+.chrome {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  background: var(--chrome);
+  color: var(--chrome-ink);
+  height: 52px;
+  min-height: 52px;
+  max-height: 52px;
+  overflow: hidden;
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  flex: 1 1 8rem;
+  line-height: 1.25;
+}
+
+.meta strong,
+.meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta span {
+  color: #c8bfb4;
+  font-size: 12px;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+/* 顶栏进度区：只有章节标题那一段可以缩，页码与「全书 N%」永远留在视野里。
+   以前整条 .pos 都是 nowrap + overflow:hidden，长标题（PDF 的 outline 标题
+   动辄二三十字）会把页码截成「第 …」并把全书跳转按钮整个裁掉。 */
+.pos {
+  display: flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: #c8bfb4;
+  flex: 1 1 4rem;
+  min-width: 0;
+  /* 兜底：窗口极窄时仍旧裁剪，不让页码压到「上一页/下一页」上。 */
+  overflow: hidden;
+}
+
+.pos-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pos-now {
+  flex: none;
+  white-space: nowrap;
+}
+
+.chrome .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* 窗口窄时，阅读视图把低频按钮（打开电子书 / 目录 / 划线 / 字体 / 全屏）收进
+   「⋯」菜单——上一处/下一处、字号、书名保持常显。 */
+@media (max-width: 1180px) {
+  .reading .chrome .chrome-more {
+    display: none;
+  }
+  .reading .chrome .top-more {
+    display: block;
+  }
+  .reading .chrome {
+    gap: 6px;
+    padding: 0 8px;
+  }
+}
+
+.top-more {
+  position: relative;
+  flex-shrink: 0;
+  display: none;
+}
+
+.top-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 10px;
+}
+
+/* 顶栏带 overflow: hidden，菜单用 fixed 定位从右上弹出，避开裁剪。 */
+.top-menu {
+  position: fixed;
+  top: 56px;
+  right: 12px;
+  z-index: 60;
+  min-width: 144px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid rgb(31 28 24 / 14%);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(31 28 24 / 18%);
+}
+
+.top-menu button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.top-menu button:hover:not(:disabled) {
+  background: rgb(31 28 24 / 6%);
+}
+
+.top-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.top-menu button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.type-size {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.type-size span {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #c8bfb4;
+}
+
+/* PDF 缩放（替代 A−/A+ 的位置，常显不收纳）。 */
+.zoom-mode {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.zoom-mode .btn.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #fff;
+  border-radius: 6px;
+  padding: 7px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn.ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--chrome-ink);
+}
+
+.btn.small {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.font-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  background: #35312c;
+  color: var(--chrome-ink);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.font-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.font-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.font-ok {
+  color: #c5d5b8;
+}
+
+.font-warn {
+  margin: 0;
+  color: #f0c9a8;
+}
+
+.font-slot {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.font-slot-name {
+  color: #e7e0d6;
+}
+
+.font-file {
+  color: #c8bfb4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.font-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--line);
+}
+
+.font-spec-title {
+  font-weight: 650;
+  color: #e7e0d6;
+}
+
+.font-spec-note,
+.font-spec-empty,
+.font-spec-faces {
+  margin: 0;
+  color: #c8bfb4;
+  font-size: 12px;
+}
+
+.font-spec-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  max-height: 9.5rem;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.font-spec-list li {
+  display: grid;
+  grid-template-columns: minmax(6rem, 0.9fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.font-spec-used li {
+  grid-template-columns: minmax(0, 1.4fr) auto;
+}
+
+.font-spec-sel,
+.font-spec-val {
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-spec-sel {
+  color: #d7cfc4;
+}
+
+.font-spec-val {
+  color: #f3eee6;
+}
+
+.font-spec-src {
+  color: #8f877e;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.toc-dim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(20, 16, 12, 0.38);
+  z-index: 4;
+  cursor: pointer;
+}
+
+.toc-drawer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: min(22rem, 88vw);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: #2f2b27;
+  color: var(--chrome-ink);
+  box-shadow: 10px 0 28px rgba(0, 0, 0, 0.28);
+}
+
+.toc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.toc-nav {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 8px 16px;
+}
+
+.toc-empty {
+  margin: 16px 14px;
+  color: #c8bfb4;
+  font-size: 13px;
+}
+
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.toc-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  border-radius: 6px;
+}
+
+.toc-row.current {
+  background: rgba(196, 106, 58, 0.28);
+}
+
+.toc-twist {
+  flex: 0 0 1.5rem;
+  width: 1.5rem;
+  border: 0;
+  background: transparent;
+  color: #c8bfb4;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.toc-twist.spacer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.toc-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 6px 8px 6px 2px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toc-label:disabled {
+  cursor: default;
+  color: #9a9288;
+}
+
+.toc-row:hover .toc-label:not(:disabled) {
+  color: #fff;
+}
+
+.hl-nav .hl-item {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border-radius: 6px;
+}
+
+.hl-nav .hl-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.hl-nav .hl-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 8px 4px 8px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hl-nav .hl-main.current {
+  background: rgba(196, 106, 58, 0.28);
+  border-radius: 6px 0 0 6px;
+}
+
+.hl-nav .hl-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #f3eee6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hl-nav .hl-meta {
+  font-size: 11px;
+  line-height: 1.3;
+  color: #a89f94;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hl-nav .hl-del {
+  flex: 0 0 auto;
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: #a89f94;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 8px;
+  margin-right: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.hl-nav .hl-del:hover {
+  color: #f3eee6;
+  background: rgba(196, 106, 58, 0.4);
+}
+
+.banner {
+  padding: 8px 14px;
+  background: #f4d7cc;
+  color: #6a2a16;
+  font-size: 13px;
+}
+
+/* 格式提示（PDF 缺字风险等）：浅纸色、可关闭，不是错误也不是主题色。 */
+.banner.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #f6efe0;
+  color: #5d5245;
+  border-bottom: 1px solid #e4d9c4;
+}
+
+.banner.notice .btn {
+  margin-left: auto;
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  justify-content: stretch;
+  align-items: stretch;
+  background: var(--paper);
+  padding: 0;
+}
+
+.empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: 8px;
+  justify-items: center;
+}
+
+.lib {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px 32px;
+}
+
+.lib-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  /* auto-fill keeps one cover per column; the min width grows with the
+     window (11vw, capped) so covers actually scale up as the window widens
+     instead of staying ~150px and only adding columns. */
+  grid-template-columns: repeat(auto-fill, minmax(clamp(120px, 11vw, 240px), 1fr));
+  gap: 20px 16px;
+}
+
+.lib-card {
+  appearance: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lib-card:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.lib-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lib-cover-slot {
+  position: relative;
+}
+
+/* Quality badge (优/良/中), top-left of the cover; bottom-right stays for
+   the overflow menu. Hovering the badge shows the reasons in the viewport-
+   fixed .lib-grade-tip bubble below (the badge keeps click-through semantics
+   by opening the book itself, so a click on the badge is not lost). */
+.lib-grade {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  z-index: 2;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgb(31 28 24 / 25%);
+}
+.lib-grade.g-优 {
+  background: #dff0e0;
+  color: #2e7d46;
+}
+.lib-grade.g-良 {
+  background: #f5e9c8;
+  color: #8a6d1a;
+}
+.lib-grade.g-中 {
+  background: #e8e6e2;
+  color: #6f6b66;
+}
+
+/* Reasons tooltip for the grade badge: viewport-fixed light card, one reason
+   per line. Non-interactive, so it never intercepts shelf clicks; it closes
+   when the pointer leaves the badge or the shelf scrolls/resizes. */
+.lib-grade-tip {
+  position: fixed;
+  z-index: 41;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 8px 12px;
+  background: #fff;
+  border: 1px solid rgb(31 28 24 / 14%);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(31 28 24 / 18%);
+  color: #37322c;
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+.lib-grade-tip .tip-grade {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 700;
+}
+.lib-grade-tip .tip-grade.g-优 {
+  color: #2e7d46;
+}
+.lib-grade-tip .tip-grade.g-良 {
+  color: #8a6d1a;
+}
+.lib-grade-tip .tip-grade.g-中 {
+  color: #6f6b66;
+}
+.lib-grade-tip ul {
+  margin: 0;
+  padding: 0 0 0 16px;
+}
+.lib-grade-tip li {
+  margin: 2px 0;
+}
+/* Deduction section (why the book did not reach 优/良): the label and the
+   items share a subdued warm red so a glance tells the grade's downside. */
+.lib-grade-tip .tip-minus-label {
+  display: block;
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #9c3b1e;
+}
+.lib-grade-tip ul.tip-minus {
+  padding-top: 2px;
+}
+.lib-grade-tip ul.tip-minus li {
+  color: #8a4424;
+}
+
+.lib-cover-btn {
+  display: block;
+  line-height: 0;
+}
+
+.lib-cover-btn:not(:disabled):hover .lib-cover {
+  filter: brightness(1.05);
+}
+
+.lib-cover-btn:not(:disabled):focus-visible .lib-cover {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lib-more-anchor {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+}
+
+.lib-more {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(24 21 17 / 55%);
+  color: #fff;
+  display: grid;
+  place-content: center;
+  cursor: pointer;
+  /* Only shown while hovering the cover (or when the button is focused / its
+     menu is open); a permanent button clutters the shelf. */
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.lib-cover-slot:hover .lib-more,
+.lib-more:focus-visible,
+.lib-more[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.lib-more:hover:not(:disabled) {
+  background: rgb(24 21 17 / 78%);
+}
+
+.lib-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lib-more:disabled {
+  cursor: default;
+}
+
+/* Busy state: never surface a button that cannot act. */
+.lib-cover-slot:hover .lib-more:disabled {
+  opacity: 0;
+}
+
+/* Touch screens have no hover; keep the button always visible there. */
+@media (hover: none) {
+  .lib-more {
+    opacity: 1;
+  }
+}
+
+.lib-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 132px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid rgb(31 28 24 / 14%);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(31 28 24 / 18%);
+}
+
+.lib-menu button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.lib-menu button:hover {
+  background: rgb(31 28 24 / 6%);
+}
+
+.lib-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.lib-menu button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.lib-info {
+  appearance: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.lib-info:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.lib-info:not(:disabled):hover strong {
+  color: var(--accent);
+}
+
+.lib-cover {
+  width: 100%;
+  border-radius: 4px;
+  background: #e7ddd0;
+  display: block;
+  box-shadow: 0 1px 4px rgb(31 28 24 / 12%);
+  /* Real cover images keep their own aspect ratio: width fills the column
+     (which grows with the window), height follows the artwork — no cropping,
+     no letterboxing inside a fixed 2:3 slot. The fallback block below gets a
+     fixed ratio so cover-less cards still look like books. */
+}
+
+.lib-cover-fallback {
+  aspect-ratio: 2 / 3;
+  display: grid;
+  place-content: center;
+  background: #3a3530;
+  color: #f3eee6;
+  font-size: 2rem;
+  font-weight: 650;
+}
+
+.lib-info strong,
+.lib-info span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-info strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.lib-info span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lib-progress {
+  color: var(--accent) !important;
+}
+
+/* Duplicate hint: N *other* shelf books are judged the same book, N excluding
+   this one (2 copies → each shows 另有 1 本). A sibling of .lib-info, not a
+   child: that element is a <button> and cannot nest a control. Clicking it
+   opens the 同书对照 panel. */
+.lib-dup {
+  appearance: none;
+  align-self: flex-start;
+  margin: -4px 0 0;
+  border: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f3ead6;
+  color: #7a5a1e;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-dup:hover:not(:disabled) {
+  background: #eadfc4;
+}
+
+.lib-dup:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lib-dup:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* PDF 的同书提示：保留「另有 N 本」的信息，但它不是对照入口
+   （compare_books 暂不支持 PDF），所以按静态文本呈现。 */
+.lib-dup-static {
+  cursor: default;
+}
+
+/* First-import analysis feedback (shown while open_book analyzes signals). */
+.lib-busy {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #f0ead9;
+  color: #6f5b22;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* 书架统计行：网格上方一条轻量信息，不参与排序也不遮挡卡片。 */
+.lib-stats {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+
+.page {
+  height: 100%;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  position: relative;
+  background: #fff;
+}
+
+.flow-host {
+  box-sizing: border-box;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  --flow-gap: 7%;
+  --flow-max-inline: 720px;
+  --flow-max-columns: 2;
+  --flow-half-gap: calc(var(--flow-gap) / 2);
+  --flow-max-width: calc(var(--flow-max-inline) * var(--flow-max-columns));
+  grid-template-columns:
+    minmax(var(--flow-half-gap), 1fr)
+    minmax(0, var(--flow-max-width))
+    minmax(var(--flow-half-gap), 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: #fff;
+}
+
+.flow-host.portrait {
+  --flow-max-columns: 1;
+}
+
+/* ---- PDF：连续纸带（SumatraPDF 式）----------------------------------------
+   PDF 不走 .flow-host / 分栏分页器，也没有 iframe：`.pdf-scroll` 就是父页里的一个
+   普通纵向滚动容器，里面是整条纸带。所以这里既没有列宽上限（EPUB 的 720px 是文本
+   行长），也没有注入到章节文档里的样式。 */
+
+.pdf-scroll {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 预留滚动条槽：否则第一张纸撑高后滚动条一出现，clientWidth 就变，纸宽跟着抖。 */
+  scrollbar-gutter: stable;
+  background: var(--paper);
+}
+
+.pdf-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 纸的尺寸由组件写在行内：--pdf-sheet-w/h（比例特殊的纸自己写死 width/height）。 */
+}
+
+.pdf-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 24px; /* 与 pdfPaging.ts 的 SHEET_GAP 同值 */
+}
+
+.pdf-sheet {
+  flex: 0 0 auto;
+  width: var(--pdf-sheet-w);
+  height: var(--pdf-sheet-h);
+  background: #fff;
+}
+
+.pdf-sheet img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+.flow-container {
+  grid-column: 2;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.flow-container .chapter {
+  position: relative;
+  inset: auto;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Floating highlight toolbar (parent-page DOM, viewport-fixed). */
+.hl-pop {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: #fffdf7;
+  border: 1px solid #e6dccb;
+  box-shadow: 0 4px 14px rgba(60, 40, 10, 0.18);
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.hl-pop.below {
+  transform: translate(-50%, 12px);
+}
+
+.hl-pop .btn.small {
+  font-size: 13px;
+  padding: 2px 10px;
+}
+
+/* .hl-pop 是浅底，不能沿用暗色 chrome 的 .ghost 近白字（对比度约 1.1:1）；
+   此处先落深墨色，danger / disabled 在下面按需覆盖。 */
+.hl-pop .btn.ghost {
+  color: var(--ink);
+  border-color: #cfc3ab;
+}
+
+/* 「划线」按钮背景 = 正文实际划线色，与 highlights.ts 注入章节的
+   ::highlight(iced-reader-highlight) 背景 rgba(255, 208, 96, 0.55) 同源，
+   叠在浮条浅底上合成约 #ffe5a8。danger / disabled 按钮不套此背景。 */
+.hl-pop .btn.paint {
+  background: rgba(255, 208, 96, 0.55);
+  color: var(--ink);
+  border-color: #e0c478;
+}
+
+.hl-pop .btn.icon {
+  padding: 2px 6px;
+  line-height: 1.4;
+}
+
+.hl-pop .btn.danger {
+  color: #a03a20;
+  border-color: #e3b8ab;
+}
+
+.hl-pop .btn:disabled {
+  color: var(--muted);
+  border-color: var(--hairline);
+  cursor: default;
+}
+
+.hl-pop .hl-pop-hint {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 2px 4px;
+  white-space: nowrap;
+}
+
+/* Word-note hover tooltip (parent-page DOM, viewport-fixed, dark bubble). */
+.note-tip {
+  position: fixed;
+  z-index: 41;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #191919;
+  color: #f2f0ea;
+  font-size: 13px;
+  line-height: 1.55;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.08s ease;
+}
+
+.note-tip.visible {
+  opacity: 1;
+}
+
+/* 注标跳转的落点提示：父页画的短暂高亮框，自行淡出。从不注入章节
+   （AGENTS 硬约束：正文不加阅读皮肤）；z-index 压在浮条/气泡之下。 */
+.jump-flash {
+  position: fixed;
+  z-index: 39;
+  pointer-events: none;
+  border-radius: 4px;
+  background: rgba(196, 106, 58, 0.16);
+  box-shadow: 0 0 0 1.5px rgba(196, 106, 58, 0.55);
+  animation: jump-flash-fade 1.5s ease-out forwards;
+}
+
+@keyframes jump-flash-fade {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 编辑元数据模态（书名规范）——从书架三点菜单进入。真 modal：原生 <dialog> +
+   showModal（ui/src/modal.ts），进 top layer、背景 inert，遮罩是它自己的
+   ::backdrop 而不是一层 fixed div。属于壳层 UI，不注入任何正文样式（AGENTS：
+   程序生成的符号只出半角）。 */
+.meta-modal {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 18px;
+  border: 0;
+  background: #fffdf7;
+  color: var(--ink);
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(24, 21, 17, 0.3);
+  font-size: 13px;
+}
+
+/* 两个真 modal 共用：遮罩画在 ::backdrop 里（top layer，不是 dialog 的后代，
+   拿不到继承的 CSS 变量，只能写字面色）。 */
+.meta-modal::backdrop,
+.cmp-modal::backdrop {
+  background: rgba(24, 21, 17, 0.42);
+}
+
+/* 没打开时保持 UA 的 display:none——上面那句 display:flex 否则会把它顶掉，
+   一个没 showModal 的 dialog 就会以普通卡片的样子留在页面里。 */
+.meta-modal:not([open]),
+.cmp-modal:not([open]) {
+  display: none;
+}
+
+.meta-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.meta-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meta-head strong {
+  font-size: 15px;
+}
+
+/* 头部：文件名 + 书籍文件大小。名字可长可短（书名改过之后尤甚），所以名字
+   先被省略号裁掉，大小这份固定短文本始终看得见；名字的完整值在 title 里。 */
+.meta-file {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.meta-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-file-size {
+  flex: none;
+}
+
+.meta-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.meta-field label,
+.meta-cap {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.meta-input {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #ddd2c0;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  padding: 6px 9px;
+}
+
+.meta-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+.meta-ro {
+  border: 1px dashed #ddd2c0;
+  border-radius: 6px;
+  background: #f4eee3;
+  color: var(--ink);
+  padding: 6px 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 原书名块里的说明与「重新读取原书元数据」按钮各占一侧。 */
+.meta-row.meta-reread-row {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.meta-reread-row .meta-note {
+  flex: 1;
+}
+
+.meta-reread-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.meta-row .meta-input {
+  flex: 1;
+}
+
+.meta-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f4eee3;
+}
+
+.meta-joined {
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.meta-error {
+  margin: 0;
+  color: #9c3b1e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.meta-req {
+  color: #a03a20;
+  font-weight: 650;
+}
+
+/* 字段多了之后表单自己滚，操作行常驻模态底部（不随内容滚走）。 */
+.meta-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid #eee2cf;
+  padding-top: 12px;
+}
+
+.meta-actions-error {
+  margin: 0 auto 0 0;
+}
+
+/* 浅色卡片里的 .ghost 按钮不能沿用暗色 chrome 的近白字（对比度不够）。 */
+.meta-modal .btn.ghost {
+  color: var(--ink);
+  border-color: #cfc3ab;
+}
+
+.meta-modal .btn.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- 划线两色语义（列表头部行） ---- */
+.hl-nav .hl-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: #b8ae9f;
+}
+
+.hl-nav .hl-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.22);
+}
+
+.hl-nav .hl-tag {
+  color: #cfc4b2;
+}
+
+.hl-nav .hl-time {
+  margin-left: auto;
+  color: #8d857b;
+  white-space: nowrap;
+}
+
+.hl-nav .hl-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e0d0ae;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ---- 新建划线浮条：两色选择 ---- */
+.hl-pop .hl-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+}
+
+.hl-pop .hl-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid rgba(90, 60, 20, 0.3);
+  padding: 0;
+  cursor: pointer;
+}
+
+.hl-pop .hl-swatch.selected {
+  outline: 2px solid #6a4a12;
+  outline-offset: 1px;
+}
+
+.hl-pop .btn.note.has {
+  color: #7a5510;
+  border-color: #dcbf82;
+}
+
+/* ---- 备注编辑卡（父页 DOM，fixed） ---- */
+.hl-note-card {
+  position: fixed;
+  z-index: 40;
+  width: min(430px, calc(100vw - 32px));
+  max-height: min(430px, calc(100vh - 32px));
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #fffdf7;
+  color: var(--ink);
+  border: 1px solid #e6dccb;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(60, 40, 10, 0.2);
+  font-size: 13px;
+}
+
+.hl-note-card textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 72px;
+  border: 1px solid #ddd2c0;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--ink);
+  background: #fff;
+}
+
+.hl-note-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hl-note-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* 备注编辑卡 / 跳转浮层 / 同书对照面板（浅色卡片）里的 .ghost 不能沿用暗色
+   chrome 的近白字（对比度约 1.1:1，文字看不清）；与划线浮条同款改为深墨色。
+   新加浅色卡片时记得把选择器加进来。 */
+.hl-note-card .btn.ghost,
+.jump-pop .btn.ghost,
+.cmp-modal .btn.ghost {
+  color: var(--ink);
+  border-color: #cfc3ab;
+}
+
+.hl-note-card .btn.ghost:disabled,
+.jump-pop .btn.ghost:disabled,
+.cmp-modal .btn.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cmp-modal .btn.ghost:hover:not(:disabled) {
+  background: #f1e9da;
+}
+
+/* 「清除备注」仍要保留 danger 的红字（特异性高于上面的 .ghost 覆盖）。 */
+.hl-note-card .btn.ghost.danger,
+.jump-pop .btn.ghost.danger {
+  color: #a03a20;
+  border-color: #e3b8ab;
+}
+
+/* 备注浮层（划线 hover）——浅色变体，正文词注仍是黑底白字。 */
+.note-tip.hl {
+  background: #fffdf7;
+  color: #3a3226;
+  border: 1px solid #e0d4be;
+  box-shadow: 0 4px 16px rgba(60, 40, 10, 0.2);
+  max-width: min(480px, calc(100vw - 24px));
+  max-height: min(260px, 60vh);
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.note-tip.hl.visible {
+  pointer-events: auto;
+}
+
+/* 浅色卡内的通用 paint/danger 按钮（hl-note-card / jump-pop 等）。 */
+.btn.paint {
+  background: rgba(255, 208, 96, 0.6);
+  color: var(--ink);
+  border-color: #e0c478;
+}
+
+.btn.danger {
+  color: #a03a20;
+  border-color: #e3b8ab;
+}
+
+/* ---- 顶栏「全书 N%」跳转 ---- */
+.pos-jump {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  margin-left: 2px;
+  flex: none;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.pos-jump:hover {
+  color: var(--accent, #c46a3a);
+}
+
+.jump-pop-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: start center;
+  padding-top: 64px;
+}
+
+.jump-pop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #fffdf7;
+  color: var(--ink);
+  border: 1px solid #e6dccb;
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(24, 21, 17, 0.25);
+  font-size: 13px;
+}
+
+.jump-pop input {
+  width: 76px;
+  border: 1px solid #ddd2c0;
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  text-align: right;
+  color: var(--ink);
+  background: #fff;
+}
+
+.jump-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.jump-unit {
+  color: var(--muted);
+  margin-left: -4px;
+}
+
+/* ---- 同书对照面板（ComparePanel.tsx）----
+   行是轴、列是版本。宽屏并排，窄窗靠横向滚动；纸色、无主题。 */
+
+.cmp-modal {
+  width: min(920px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 18px;
+  border: 0;
+  background: #fffdf7;
+  color: var(--ink);
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(24, 21, 17, 0.3);
+  font-size: 13px;
+}
+
+.cmp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cmp-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cmp-head strong {
+  font-size: 15px;
+}
+
+.cmp-file {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cmp-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cmp-busy {
+  padding: 10px 0;
+}
+
+.cmp-error {
+  margin: 0;
+  color: #a3372c;
+  font-size: 12px;
+}
+
+/* 结论条：唯一的「倾向」出现在这里，且必须点名是哪一本。 */
+.cmp-verdict {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7f2e6;
+  border: 1px solid #e6dccb;
+}
+
+.cmp-lean {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.cmp-lean strong {
+  margin-left: 4px;
+}
+
+/* 被点名那本的文件大小，跟着书名后面（与表头的 .cmp-col-size 同一层级的信息）。 */
+.cmp-lean-size {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmp-lean-none {
+  color: var(--muted);
+}
+
+.cmp-reasons {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+/* 表头 = 轴名列 + 每个版本一列；行用同一个栅格，靠 --cmp-cols 对齐。 */
+.cmp-cols,
+.cmp-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) repeat(var(--cmp-cols, 2), minmax(96px, 1fr));
+  gap: 6px 8px;
+  align-items: center;
+}
+
+.cmp-cols {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: 6px;
+  background: #fffdf7;
+  border-bottom: 1px solid #eee4d3;
+}
+
+.cmp-col-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cmp-col-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmp-col-axis {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmp-col-size {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmp-col-grade {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.cmp-col-grade.g-优 {
+  background: #dff0e0;
+  color: #2e7d46;
+}
+
+.cmp-col-grade.g-良 {
+  background: #f5e9c8;
+  color: #8a6d1a;
+}
+
+.cmp-col-grade.g-中 {
+  background: #e8e6e2;
+  color: #6f6b66;
+}
+
+.cmp-open {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.cmp-group-title {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.cmp-tied-group {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f6f3ec;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cmp-axis {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cmp-axis-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmp-axis-tag {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #e7e3da;
+  color: #57524c;
+  font-size: 11px;
+}
+
+.cmp-cell {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #faf7f0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Best / worst are the only two marks that carry a judgement. */
+.cmp-cell.mark-best {
+  background: #e4f0e2;
+  color: #2b6b3c;
+  font-weight: 650;
+}
+
+.cmp-cell.mark-worst {
+  background: #f6ece8;
+  color: #8a4a3c;
+}
+
+.cmp-cell.mark-unknown {
+  color: var(--muted);
+}
+
+.cmp-chapters {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cmp-strip {
+  display: flex;
+  gap: 1px;
+  height: 18px;
+  align-items: stretch;
+}
+
+.cmp-bar {
+  flex: 1 1 auto;
+  min-width: 1px;
+  border-radius: 1px;
+}
+
+.cmp-bar.same {
+  background: #b6d9b8;
+}
+
+.cmp-bar.diff {
+  background: #d98b6a;
+}
+
+.cmp-showall {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 拖拽导入：覆盖整个窗口，pointer-events 留给原生文件拖放事件。 */
+.drop-zone {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(246, 241, 232, 0.78);
+  border: 3px dashed #b49a76;
+  pointer-events: none;
+}
+
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 30px;
+  background: #fffaf1;
+  border: 1px solid #d9c9ae;
+  border-radius: 10px;
+  color: #5d5245;
+  text-align: center;
+  box-shadow: 0 8px 30px rgba(60, 45, 20, 0.12);
+}
+
+.drop-card strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.drop-card span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 导入结果：一次性提示，不占版面。 */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 90;
+  max-width: min(80vw, 560px);
+  padding: 8px 16px;
+  border: 1px solid #e4d9c4;
+  border-radius: 8px;
+  background: #f6efe0;
+  color: #5d5245;
+  font-size: 13px;
+  text-align: center;
+  box-shadow: 0 6px 24px rgba(60, 45, 20, 0.14);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+

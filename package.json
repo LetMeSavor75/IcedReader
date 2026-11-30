@@ -1,0 +1,37 @@
+{
+  "name": "iced-reader",
+  "private": true,
+  "version": "0.22.1",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LetMeSavor75/IcedReader.git"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "typecheck": "tsc --noEmit",
+    "check:ui": "node ui/src/pdfPaging.check.ts && node ui/src/highlights.check.ts",
+    "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
+    "lint": "npm run typecheck && npm run lint:rust",
+    "test:rust": "cargo test --workspace",
+    "test": "npm run check:ui && npm run test:rust"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.4.5"
+  }
+}
