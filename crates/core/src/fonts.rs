@@ -418,10 +418,7 @@ fn is_font_family_at(lower: &str, i: usize) -> bool {
         return false;
     }
     let after = i + NEEDLE.len();
-    if after < bytes.len() && is_ident_char(bytes[after]) {
-        return false;
-    }
-    true
+    !(after < bytes.len() && is_ident_char(bytes[after]))
 }
 
 fn is_font_shorthand_at(lower: &str, i: usize) -> bool {
@@ -433,10 +430,7 @@ fn is_font_shorthand_at(lower: &str, i: usize) -> bool {
         return false;
     }
     let after = i + 4;
-    if after < bytes.len() && is_ident_char(bytes[after]) {
-        return false;
-    }
-    true
+    !(after < bytes.len() && is_ident_char(bytes[after]))
 }
 
 fn map_font_shorthand_value(value: &str) -> String {
