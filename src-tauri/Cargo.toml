@@ -3,6 +3,7 @@ name = "iced-reader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "IcedReader desktop shell"
 
 [lib]

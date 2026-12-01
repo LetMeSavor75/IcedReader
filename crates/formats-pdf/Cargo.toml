@@ -3,6 +3,7 @@ name = "iced-reader-pdf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "PDF adapter for iced-reader-core (spike: raster + font audit)"
 
 # Spike stage: no `Book`/`BookOpener` implementation yet (see docs/ideas/pdf.md).

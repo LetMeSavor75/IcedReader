@@ -3,6 +3,7 @@ name = "iced-reader-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Format-agnostic ebook domain types and Book trait"
 
 [dependencies]
