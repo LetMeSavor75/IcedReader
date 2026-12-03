@@ -10,6 +10,7 @@ pub use html::{
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use iced_reader_core::{
     extension_is, Book, BookOpener, CoreError, Metadata, Resource, SpineItem, TocNode, EPUB_FORMAT,
@@ -19,7 +20,7 @@ use rbook::epub::rewrite::{EpubRewriteOptions, PathRewrite};
 use rbook::epub::toc::EpubTocEntry;
 use rbook::epub::Epub;
 
-use html::rewrite_html_paths;
+use html::{append_document_html, rewrite_html_paths};
 
 pub struct EpubOpener;
 
@@ -34,12 +35,21 @@ impl BookOpener for EpubOpener {
 
     fn open(&self, path: &Path) -> Result<Box<dyn Book>, CoreError> {
         let epub = Epub::open(path).map_err(|e| CoreError::msg(format!("无法读取 EPUB：{e}")))?;
-        Ok(Box::new(EpubBook { inner: epub }))
+        Ok(Box::new(EpubBook {
+            inner: epub,
+            opf_cache: OnceLock::new(),
+            spine_cache: OnceLock::new(),
+        }))
     }
 }
 
 pub struct EpubBook {
     inner: Epub,
+    /// `chapter_html` asks for the spine on every call; rebuilding it from
+    /// rbook each time is quadratic for big omnibuses (525 units × 1254
+    /// manifest entries = tens of seconds).
+    opf_cache: OnceLock<Vec<SpineItem>>,
+    spine_cache: OnceLock<Vec<SpineItem>>,
 }
 
 /// Image inventory of one epub, used by the shelf quality grade.
@@ -185,6 +195,12 @@ impl EpubBook {
     }
 
     fn opf_spine(&self) -> Vec<SpineItem> {
+        self.opf_cache
+            .get_or_init(|| self.build_opf_spine())
+            .clone()
+    }
+
+    fn build_opf_spine(&self) -> Vec<SpineItem> {
         self.inner
             .spine()
             .iter()
@@ -199,6 +215,26 @@ impl EpubBook {
                 })
             })
             .collect()
+    }
+
+    fn build_spine(&self) -> Vec<SpineItem> {
+        let opf = self.opf_spine();
+        let toc = self.toc_spine();
+        // TOC-as-chapters: flatten when there are ≥2 entries and either a
+        // fragment href or the tree is longer than the OPF spine. Fewer than
+        // two entries stay on the OPF spine (typical one-file-per-chapter).
+        //
+        // This list is not only navigation: `src-tauri/src/book_signals.rs`
+        // measures a book per spine *unit* (chapter weights, fingerprint,
+        // headings). Changing which units it yields changes those numbers, so
+        // bump `ANALYSIS_KIND` / `CHAPTER_CHARS_PER_SPINE` there in the same
+        // commit — otherwise the shelf keeps grouping and weighting books by
+        // the old chapter list until each cache entry is rewritten.
+        if toc.len() >= 2 && (toc.iter().any(|s| s.href.contains('#')) || toc.len() > opf.len()) {
+            Self::with_front_matter(opf, toc)
+        } else {
+            Self::with_toc_titles(opf, &toc)
+        }
     }
 
     fn toc_spine(&self) -> Vec<SpineItem> {
@@ -271,22 +307,48 @@ impl EpubBook {
         out
     }
 
-    fn next_fragment_after(&self, href: &str) -> Option<String> {
-        let items = self.spine();
-        let file = href_file_key(href);
+    /// The next spine unit after `href` in reading order.
+    fn spine_after(&self, href: &str) -> Option<SpineItem> {
         let mut seen = false;
-        for item in items {
+        for item in self.spine() {
             if seen {
-                if href_file_key(&item.href) == file {
-                    return split_href(&item.href).1.map(str::to_string);
-                }
-                return None;
+                return Some(item);
             }
             if hrefs_match(&item.href, href) {
                 seen = true;
             }
         }
         None
+    }
+
+    /// Documents that belong to the chapter at `href` but are not their own
+    /// spine unit because the TOC does not reference them.
+    ///
+    /// Some publishers split one chapter into a title/illustration document
+    /// plus body documents (`D9061-6.xhtml` + `D9061-6-b.xhtml`) and list only
+    /// the first in the TOC. Slicing just the TOC file would end the chapter
+    /// after its opening page. Walk the OPF spine forward and collect the
+    /// consecutive documents that are *not* spine units — those are the rest of
+    /// this chapter. Stop at the next spine unit, even when the TOC reuses an
+    /// earlier file (some editions link the same preface from every volume), so
+    /// a repeated link can never swallow the volumes in between.
+    fn continuation_documents(&self, href: &str) -> Vec<String> {
+        let file = href_file_key(href);
+        let opf = self.opf_spine();
+        let Some(start) = opf.iter().position(|s| href_file_key(&s.href) == file) else {
+            return Vec::new();
+        };
+        let spine_files: HashSet<String> = self
+            .spine()
+            .iter()
+            .map(|s| href_file_key(&s.href))
+            .collect();
+        opf.iter()
+            .skip(start + 1)
+            .take_while(|s| !spine_files.contains(&href_file_key(&s.href)))
+            .filter(|s| is_document(&s.media_type, &s.href))
+            .map(|s| s.href.clone())
+            .collect()
     }
 
     fn read_chapter_document(&self, file: &str, resource_base: &str) -> Result<String, CoreError> {
@@ -355,23 +417,7 @@ impl Book for EpubBook {
     }
 
     fn spine(&self) -> Vec<SpineItem> {
-        let opf = self.opf_spine();
-        let toc = self.toc_spine();
-        // TOC-as-chapters: flatten when there are ≥2 entries and either a
-        // fragment href or the tree is longer than the OPF spine. Fewer than
-        // two entries stay on the OPF spine (typical one-file-per-chapter).
-        //
-        // This list is not only navigation: `src-tauri/src/book_signals.rs`
-        // measures a book per spine *unit* (chapter weights, fingerprint,
-        // headings). Changing which units it yields changes those numbers, so
-        // bump `ANALYSIS_KIND` / `CHAPTER_CHARS_PER_SPINE` there in the same
-        // commit — otherwise the shelf keeps grouping and weighting books by
-        // the old chapter list until each cache entry is rewritten.
-        if toc.len() >= 2 && (toc.iter().any(|s| s.href.contains('#')) || toc.len() > opf.len()) {
-            Self::with_front_matter(opf, toc)
-        } else {
-            Self::with_toc_titles(opf, &toc)
-        }
+        self.spine_cache.get_or_init(|| self.build_spine()).clone()
     }
 
     fn chapter_html(&self, href: &str, resource_base: &str) -> Result<String, CoreError> {
@@ -379,11 +425,34 @@ impl Book for EpubBook {
         if file.is_empty() {
             return Err(CoreError::ChapterNotFound(href.into()));
         }
+        let next = self.spine_after(href);
+        let until = next
+            .as_ref()
+            .filter(|n| href_file_key(&n.href) == href_file_key(file))
+            .and_then(|n| split_href(&n.href).1.map(str::to_string));
         let html = self.read_chapter_document(file, resource_base)?;
         let doc_base = chapter_doc_base(resource_base, file);
         let html = expand_word_notes(&html, &doc_base);
-        let until = self.next_fragment_after(href);
-        Ok(slice_chapter(&html, fragment, until.as_deref()))
+        let mut html = slice_chapter(&html, fragment, until.as_deref());
+        // A cover page is a TOC entry too, but the unreferenced pages after it
+        // (title, copyright, preface) are not that chapter's body — appending
+        // them would break the full-page cover layout. Only documents that
+        // actually contain body markup get their continuation files merged.
+        // If the next spine unit is another anchor in this same file, the
+        // documents after the file belong to the later unit, not to this one.
+        let next_in_same_file = next
+            .as_ref()
+            .is_some_and(|n| href_file_key(&n.href) == href_file_key(file));
+        if !has_body_markup(&html) || next_in_same_file {
+            return Ok(html);
+        }
+        for extra in self.continuation_documents(file) {
+            let extra_html = self.read_chapter_document(&extra, resource_base)?;
+            let extra_base = chapter_doc_base(resource_base, &extra);
+            let extra_html = expand_word_notes(&extra_html, &extra_base);
+            html = append_document_html(&html, &extra_html);
+        }
+        Ok(html)
     }
 
     fn resource(&self, href: &str) -> Result<Resource, CoreError> {
@@ -409,6 +478,24 @@ fn chapter_doc_base(resource_base: &str, file: &str) -> String {
     } else {
         format!("{resource_base}/{file}")
     }
+}
+
+/// True when a chapter slice contains text blocks. Covers are images/SVG only;
+/// they must not swallow the unlisted front matter that follows them.
+fn has_body_markup(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    [
+        "<p",
+        "<h1",
+        "<h2",
+        "<h3",
+        "<h4",
+        "<h5",
+        "<h6",
+        "<blockquote",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn hrefs_match(a: &str, b: &str) -> bool {
@@ -658,9 +745,11 @@ mod tests {
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>
+    <item id="body-b" href="body-b.xhtml" media-type="application/xhtml+xml"/>
   </manifest>
   <spine>
     <itemref idref="body"/>
+    <itemref idref="body-b"/>
   </spine>
 </package>"#
                 .as_bytes(),
@@ -694,6 +783,16 @@ mod tests {
 <h1 id="b">法租界</h1><p>克雷孟梭广场</p>
 </div>
 </body>
+</html>"#
+                .as_bytes(),
+        )
+        .unwrap();
+        zip.start_file("EPUB/body-b.xhtml", deflated).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>body-b</title></head>
+<body><div class="wrap"><p>法租界的续页</p></div></body>
 </html>"#
                 .as_bytes(),
         )
@@ -801,11 +900,16 @@ mod tests {
         assert!(a.contains("维多利亚公园"), "{a}");
         assert!(!a.contains("克雷孟梭广场"), "{a}");
         assert!(!a.contains("法租界"), "{a}");
+        assert!(
+            !a.contains("法租界的续页"),
+            "continuation belongs to the last anchor in the file: {a}"
+        );
 
         let b = book
             .chapter_html(&spine[1].href, "http://icedreader.localhost/book/t/")
             .expect("b");
         assert!(b.contains("克雷孟梭广场"), "{b}");
+        assert!(b.contains("法租界的续页"), "trailing body dropped: {b}");
         assert!(!b.contains("维多利亚公园"), "{b}");
         assert!(!b.contains("英租界"), "{b}");
 
@@ -815,6 +919,160 @@ mod tests {
                 .any(|n| n.href.as_deref().is_some_and(|h| h.contains("#a"))),
             "{toc:?}"
         );
+    }
+
+    /// One chapter spread over two files: a title/illustration opener that the
+    /// TOC references, plus a body file the TOC does not reference. The body
+    /// must stay inside the same chapter instead of being dropped (the reader
+    /// used to show only the opener, then jump to the next chapter).
+    fn write_split_chapter_epub(path: &Path) {
+        let file = File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        zip.start_file("mimetype", stored).unwrap();
+        zip.write_all(b"application/epub+zip").unwrap();
+        zip.start_file("META-INF/container.xml", deflated).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#
+                .as_bytes(),
+        )
+        .unwrap();
+        zip.start_file("EPUB/content.opf", deflated).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:icedreader-split</dc:identifier>
+    <dc:title>拆章书</dc:title>
+    <dc:language>zh</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1b" href="c1-b.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2b" href="c2-b.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="style.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover"/>
+    <itemref idref="front"/>
+    <itemref idref="c1"/>
+    <itemref idref="c1b"/>
+    <itemref idref="c2"/>
+    <itemref idref="c2b"/>
+  </spine>
+</package>"#
+                .as_bytes(),
+        )
+        .unwrap();
+        zip.start_file("EPUB/nav.xhtml", deflated).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>nav</title></head>
+<body>
+<nav epub:type="toc">
+  <ol>
+    <li><a href="cover.xhtml">封面</a></li>
+    <li><a href="c1.xhtml#start">第一章</a></li>
+    <li><a href="c2.xhtml#start">第二章</a></li>
+  </ol>
+</nav>
+</body>
+</html>"#
+                .as_bytes(),
+        )
+        .unwrap();
+        for (name, body) in [
+            (
+                "cover.xhtml",
+                r#"<div style="text-align:center;"><img src="image/cover.jpg" alt=""/></div>"#,
+            ),
+            ("front.xhtml", r#"<p>不跟封面合并的前页</p>"#),
+            ("c1.xhtml", r#"<h1 id="start">第一章</h1><p>开头一</p>"#),
+            (
+                "c1-b.xhtml",
+                r#"<div class="chapter-body"><p>正文一</p><img src="image/one.jpg" alt=""/></div>"#,
+            ),
+            ("c2.xhtml", r#"<h1 id="start">第二章</h1><p>开头二</p>"#),
+            (
+                "c2-b.xhtml",
+                r#"<div class="chapter-body"><p>正文二</p></div>"#,
+            ),
+        ] {
+            zip.start_file(format!("EPUB/{name}"), deflated).unwrap();
+            zip.write_all(
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>{name}</title><link rel="stylesheet" href="style.css"/>
+<style>.body-only {{ color: #333; }}</style></head>
+<body>{body}</body>
+</html>"#
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        zip.start_file("EPUB/style.css", deflated).unwrap();
+        zip.write_all(b"body { font-family: serif; }").unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn unreferenced_body_document_stays_in_its_chapter() {
+        let dir = std::env::temp_dir().join("icedreader-epub-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("split.epub");
+        write_split_chapter_epub(&path);
+
+        let book = EpubOpener.open(&path).expect("open");
+        let spine = book.spine();
+        assert_eq!(spine.len(), 3, "{spine:?}");
+        assert_eq!(spine[0].title.as_deref(), Some("封面"));
+        assert_eq!(spine[1].title.as_deref(), Some("第一章"));
+        assert_eq!(spine[2].title.as_deref(), Some("第二章"));
+
+        // The cover TOC entry must not swallow the unlisted page after it:
+        // covers are laid out as a full-page single column.
+        let cover = book
+            .chapter_html(&spine[0].href, "http://icedreader.localhost/book/t/")
+            .expect("cover");
+        assert!(!cover.contains("不跟封面合并的前页"), "{cover}");
+
+        let first = book
+            .chapter_html(&spine[1].href, "http://icedreader.localhost/book/t/")
+            .expect("first chapter");
+        assert!(first.contains("开头一"), "{first}");
+        assert!(first.contains("正文一"), "body document dropped: {first}");
+        assert!(!first.contains("开头二"), "next chapter leaked: {first}");
+        assert!(!first.contains("正文二"), "next chapter leaked: {first}");
+        assert_eq!(first.matches("<body").count(), 1, "{first}");
+        assert!(
+            first.contains("http://icedreader.localhost/book/t/EPUB/image/one.jpg"),
+            "body resource URL should resolve against its own document: {first}"
+        );
+        assert!(
+            first.contains(".body-only"),
+            "styles from the body document should be merged: {first}"
+        );
+
+        let second = book
+            .chapter_html(&spine[2].href, "http://icedreader.localhost/book/t/")
+            .expect("second chapter");
+        assert!(second.contains("开头二"), "{second}");
+        assert!(second.contains("正文二"), "trailing body dropped: {second}");
+        assert!(!second.contains("正文一"), "{second}");
     }
 
     /// Cover + title page + preface sit before the first TOC entry, and the TOC
@@ -972,6 +1230,8 @@ mod tests {
         }
         let book = EpubBook {
             inner: rbook::epub::Epub::open(&large_notes).expect("大型注译本"),
+            opf_cache: OnceLock::new(),
+            spine_cache: OnceLock::new(),
         };
         let started = Instant::now();
         let mut docs = 0usize;

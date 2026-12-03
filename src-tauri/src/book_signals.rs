@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use iced_reader_core::Book;
-use iced_reader_epub::{expand_word_notes, href_file_key, slice_chapter, split_href, ImageStats};
+use iced_reader_epub::{expand_word_notes, href_file_key, ImageStats};
 use serde::{Deserialize, Serialize};
 
 use crate::portable;
@@ -35,7 +35,11 @@ use crate::portable;
 /// 2 = the slice list keeps the pages the OPF spine lists in front of the first
 /// TOC entry (cover / 扉页 / 前言 — `EpubBook::with_front_matter`); kind 1
 /// weights describe a list without those pages and must never be mixed with it.
-pub const CHAPTER_CHARS_PER_SPINE: u8 = 2;
+/// 3 = a TOC unit includes the unreferenced OPF documents that follow it
+/// (a chapter split into a title document plus a body document). Kind 2
+/// weights describe only the TOC-called document, so they are far too small
+/// for those books.
+pub const CHAPTER_CHARS_PER_SPINE: u8 = 3;
 /// Cache generation for the whole [`BookSignals`] blob
 /// ([`BookSignals::analysis_kind`]). Bump whenever the numbers change meaning:
 /// `open_book` recomputes entries from older generations, and the shelf refuses
@@ -962,17 +966,14 @@ pub fn analyze_book(
     }
 
     let mut chapter_chars: Vec<u64> = Vec::with_capacity(spine.len());
-    for (i, item) in spine.iter().enumerate() {
-        let file = file_of_href(&item.href);
-        let key = href_file_key(&file);
-        let Some(expanded) = files.get(&key) else {
-            chapter_chars.push(0);
-            continue;
-        };
-        let frag = split_href(&item.href).1;
-        let until = next_fragment_in_spine(&spine, i);
-        let sliced = slice_chapter(expanded, frag, until.as_deref());
-        let slice_scan = scan_html(&sliced);
+    for item in &spine {
+        // Ask the format layer for the chapter exactly as the reader sees it:
+        // a TOC unit may span several files (title page + body), and weights
+        // must match the displayed slice or 全书% drifts.
+        let html = book
+            .chapter_html(&item.href, "http://icedreader.localhost/book/signals/")
+            .unwrap_or_default();
+        let slice_scan = scan_html(&html);
         let decoded = decode_entities(&slice_scan.text);
         chapter_chars.push(decoded.chars().count() as u64);
     }
@@ -1251,16 +1252,6 @@ fn read_spine_html(book: &dyn Book, file: &str) -> crate::error::Result<String> 
         }
     }
     Err(format!("read {file}").into())
-}
-
-fn next_fragment_in_spine(spine: &[iced_reader_core::SpineItem], index: usize) -> Option<String> {
-    let file = href_file_key(&spine[index].href);
-    let next = spine.get(index + 1)?;
-    if href_file_key(&next.href) == file {
-        split_href(&next.href).1.map(str::to_string)
-    } else {
-        None
-    }
 }
 
 /// Result of [`grade`]: the grade label plus what speaks for the book

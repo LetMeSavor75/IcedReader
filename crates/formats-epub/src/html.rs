@@ -118,6 +118,108 @@ pub fn slice_chapter(html: &str, start_id: Option<&str>, end_id: Option<&str>) -
     out
 }
 
+/// Inner HTML of the `<body>` element, or `None` when the document has no
+/// `<body …>` opening tag.
+pub fn body_inner(html: &str) -> Option<&str> {
+    let start = find_body_open_end(html);
+    if start == 0 {
+        return None;
+    }
+    let end = body_close_or_end(html);
+    (end >= start).then(|| &html[start..end])
+}
+
+/// Append the body of `extra` to `base`, and copy the stylesheet/style assets
+/// of `extra` into `base`'s head. Both arguments are whole XHTML documents.
+///
+/// A chapter is sometimes split across several spine documents (a title page
+/// plus the body file) while the TOC points only at the first one. The reader
+/// shows one chapter per TOC entry, so those extra documents have to be merged
+/// back into the chapter instead of being dropped.
+pub fn append_document_html(base: &str, extra: &str) -> String {
+    let Some(extra_body) = body_inner(extra) else {
+        return base.to_string();
+    };
+    let mut out = String::with_capacity(base.len() + extra_body.len() + 128);
+    out.push_str(base);
+    let Some(body_at) = find_ci(&out, "</body>") else {
+        out.push_str(extra_body);
+        return out;
+    };
+
+    let mut assets = String::new();
+    for asset in head_assets(extra) {
+        if !out.contains(asset.as_str()) {
+            assets.push_str(&asset);
+        }
+    }
+    if !assets.is_empty() {
+        if let Some(head_at) = find_ci(&out[..body_at], "</head>") {
+            out.insert_str(head_at, &assets);
+        }
+    }
+    // Asset insertion may have moved the closing body tag.
+    if let Some(body_at) = find_ci(&out, "</body>") {
+        out.insert_str(body_at, extra_body);
+    }
+    out
+}
+
+/// `<link>` and `<style>` elements inside the document's `<head>`.
+fn head_assets(html: &str) -> Vec<String> {
+    let Some(head) = head_inner(html) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(rel) = head[i..].find('<') {
+        let at = i + rel;
+        let Some(end) = tag_close(head, at) else {
+            break;
+        };
+        let name = start_tag_name(&head[at..end]).to_ascii_lowercase();
+        if name == "link" {
+            out.push(head[at..end].to_string());
+            i = end;
+        } else if name == "style" {
+            if let Some(rel) = find_ci(&head[end..], "</style>") {
+                let full_end = end + rel + "</style>".len();
+                out.push(head[at..full_end].to_string());
+                i = full_end;
+            } else {
+                out.push(head[at..].to_string());
+                break;
+            }
+        } else {
+            i = end;
+        }
+    }
+    out
+}
+
+fn head_inner(html: &str) -> Option<&str> {
+    let start = find_tag_open(html, "head")?;
+    let end = find_ci(&html[start..], "</head>")? + start;
+    Some(&html[start..end])
+}
+
+/// Index just past the opening tag `name` (e.g. after `<head>`).
+fn find_tag_open(html: &str, name: &str) -> Option<usize> {
+    let needle = format!("<{name}");
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if bytes[i..i + needle.len()].eq_ignore_ascii_case(needle.as_bytes()) {
+            let next = bytes.get(i + needle.len()).copied().unwrap_or(0);
+            if next == b'>' || is_space(next) || next == b'/' {
+                return tag_close(html, i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn rewrite_tag(tag: &str, resource_base: &str, chapter_file: &str) -> String {
     if tag.starts_with("</") || tag.starts_with("<!") || tag.starts_with("<?") {
         return tag.to_string();
