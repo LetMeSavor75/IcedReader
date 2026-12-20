@@ -164,7 +164,8 @@ pub fn font_family_name_from_path(path: &Path) -> Option<String> {
     }
     let mut hdr = [0u8; 12];
     read_at(&mut file, sfnt_offset, &mut hdr)?;
-    if &hdr[0..4] != b"OTTO" && &hdr[0..4] != b"true" && &hdr[0..4] != &[0u8, 1, 0, 0][..] {
+    let head = &hdr[0..4];
+    if head != b"OTTO" && head != b"true" && head != &[0u8, 1, 0, 0][..] {
         return None;
     }
     let num_tables = u16::from_be_bytes([hdr[4], hdr[5]]) as usize;
@@ -275,8 +276,10 @@ fn decode_utf16be(raw: &[u8]) -> Option<String> {
         return None;
     }
     let units: Vec<u16> = raw
-        .chunks_exact(2)
-        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
         .collect();
     String::from_utf16(&units).ok()
 }
