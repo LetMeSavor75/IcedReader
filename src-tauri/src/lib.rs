@@ -593,8 +593,8 @@ fn install_font(
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<FontSettingsView> {
     let slot = FontSlot::parse(&slot).ok_or_else(|| "未知字体槽位".to_string())?;
-    let file = fonts::copy_into_slot(slot, std::path::Path::new(&path))?;
     let mut settings = state.settings.lock()?;
+    let file = fonts::copy_into_slot(slot, std::path::Path::new(&path), &settings)?;
     settings.set_font(slot, file)?;
     Ok(settings.view())
 }
@@ -605,12 +605,20 @@ fn clear_font(
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<FontSettingsView> {
     let slot = FontSlot::parse(&slot).ok_or_else(|| "未知字体槽位".to_string())?;
-    let view = {
+    let (view, removed) = {
         let mut settings = state.settings.lock()?;
+        let old = settings.font_name(slot).map(str::to_owned);
         settings.clear_font(slot)?;
-        settings.view()
+        let removed = old.filter(|name| {
+            !FontSlot::ALL
+                .iter()
+                .any(|s| *s != slot && settings.font_name(*s) == Some(name.as_str()))
+        });
+        (settings.view(), removed)
     };
-    fonts::delete_slot_files(slot);
+    if let Some(name) = removed {
+        fonts::remove_font_file(&name);
+    }
     Ok(view)
 }
 

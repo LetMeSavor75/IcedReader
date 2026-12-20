@@ -24,7 +24,10 @@ import {
   type PublisherFontReport,
   type UsedFontReport,
 } from "./types";
-import { specifiedFamiliesFromReport } from "./usedFonts";
+import {
+  specifiedFamiliesFromReport,
+  type CustomFontNames,
+} from "./usedFonts";
 import type { HighlightAnchor } from "./highlights";
 import PdfView, { type PdfViewHandle, type PdfViewState } from "./PdfView";
 import type { PdfSpread } from "./pdfPaging";
@@ -95,6 +98,17 @@ export default function App() {
     null,
   );
   const [usedFonts, setUsedFonts] = useState<UsedFontReport | null>(null);
+  const customFontNames = useMemo<CustomFontNames | null>(() => {
+    if (!fonts?.customFontsActive) return null;
+    const slotName = (file: { familyName?: string | null; file: string } | null) =>
+      file ? file.familyName?.trim() || file.file : undefined;
+    return {
+      serif: slotName(fonts.fonts.serif),
+      sans: slotName(fonts.fonts.sans),
+      mono: slotName(fonts.fonts.mono),
+      cjk: slotName(fonts.fonts.cjk),
+    };
+  }, [fonts]);
   /** Highlights of the open book (filtered per chapter when handed to the frame). */
   const [highlights, setHighlights] = useState<HighlightRecord[]>([]);
   /** 备注正文（伴生 md 用户区）id → 文本；hover 浮层与划线列表的数据源。 */
@@ -1684,6 +1698,7 @@ export default function App() {
                   publisherFonts?.declarations.map((d) => d.value) ?? [],
                   publisherFonts?.faces ?? [],
                 )}
+                customFontNames={customFontNames}
                 highlights={chapterHighlights}
                 chapterHref={current.href}
                 onCreateHighlight={createHighlight}

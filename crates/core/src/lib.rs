@@ -21,8 +21,9 @@ pub use book_meta::{
     resolved_title, split_meta, write_meta_file, BookMeta, FIELD_SEP, META_OPEN, TITLE_JOIN_SEP,
 };
 pub use fonts::{
-    apply_custom_fonts, font_override_css, rewrite_css_font_families, sniff_font, FontKind,
-    FontUrls, CJK_UNICODE_RANGE, LATIN_UNICODE_RANGE,
+    apply_custom_fonts, font_family_name, font_family_name_from_path, font_override_css,
+    rewrite_css_font_families, sniff_font, FontKind, FontUrls, CJK_UNICODE_RANGE,
+    LATIN_UNICODE_RANGE,
 };
 pub(crate) use progress::same_book;
 pub use progress::{progress_key, ProgressRecord, ProgressStore};
@@ -30,8 +31,9 @@ pub use publisher_fonts::{
     collect_publisher_fonts, ChapterView, PublisherFontDecl, PublisherFontReport,
 };
 pub use settings::{
-    clamp_font_scale, FontFile, FontSettingsView, FontSlot, FontSlots, ReaderSettings,
-    SettingsStore, FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP,
+    clamp_font_scale, FontFile, FontSettingsView, FontSlot, FontSlots, FontSlotsView,
+    ReaderSettings, SettingsStore, FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN,
+    FONT_SCALE_STEP,
 };
 
 pub const EPUB_FORMAT: &str = "epub";

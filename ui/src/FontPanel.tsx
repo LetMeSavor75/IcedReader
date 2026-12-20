@@ -58,16 +58,31 @@ export default function FontPanel({
       )}
       {FONT_SLOTS.map((slot) => {
         const file = settings.fonts[slot.id];
+        const family = file?.familyName?.trim();
         const ready = !missing.includes(slot.id);
         return (
           <div className="font-slot" key={slot.id}>
             <span className="font-slot-name">{slot.label}</span>
-            <span className="font-file" title={file?.originalName ?? ""}>
-              {file
-                ? ready
-                  ? file.originalName
-                  : `${file.originalName}（文件无效或缺失）`
-                : "未上传"}
+            <span
+              className="font-file"
+              title={file ? (family ? `${file.file} · ${family}` : file.file) : ""}
+            >
+              {file ? (
+                <>
+                  <span className="font-file-name">{file.file}</span>
+                  {family && (
+                    <>
+                      <span className="font-file-sep">·</span>
+                      <span className="font-file-family">{family}</span>
+                    </>
+                  )}
+                  {!ready && (
+                    <span className="font-file-missing">（文件无效或缺失）</span>
+                  )}
+                </>
+              ) : (
+                "未上传"
+              )}
             </span>
             <button
               type="button"
@@ -94,6 +109,7 @@ export default function FontPanel({
 
 function usedLabel(source: UsedFontReport["fonts"][number]["source"]): string {
   if (source === "specified") return "原书指定";
+  if (source === "custom") return "自定义";
   if (source === "generic") return "泛型";
   return "回退";
 }

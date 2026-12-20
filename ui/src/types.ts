@@ -138,8 +138,10 @@ export type OpenedBook = {
 export type FontSlotId = "serif" | "sans" | "mono" | "cjk";
 
 export type FontFile = {
+  /** Actual stored file name in data/fonts/ (key = slot in settings.json). */
   file: string;
-  originalName: string;
+  /** Family name read from the font file's `name` table (absent for WOFF/WOFF2 or unreadable files). */
+  familyName?: string | null;
 };
 
 export type PublisherFontDecl = {
@@ -148,7 +150,7 @@ export type PublisherFontDecl = {
   source: string;
 };
 
-export type UsedFontSource = "specified" | "fallback" | "generic";
+export type UsedFontSource = "specified" | "custom" | "fallback" | "generic";
 
 export type UsedFontEntry = {
   family: string;

@@ -4,8 +4,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use iced_reader_core::{
-    apply_custom_fonts, rewrite_css_font_families, sniff_font, FontFile, FontSlot, FontUrls,
-    SettingsStore,
+    apply_custom_fonts, rewrite_css_font_families, sniff_font, FontSlot, FontUrls, SettingsStore,
 };
 
 use crate::portable;
@@ -24,10 +23,9 @@ pub fn urls(store: &SettingsStore) -> FontUrls {
 
 fn slot_url(store: &SettingsStore, slot: FontSlot) -> String {
     let mut url = protocol::font_url(slot.as_str());
-    let Some(file) = store.font_file(slot) else {
+    let Some(path) = store.font_path(slot) else {
         return url;
     };
-    let path = store.fonts_dir().join(&file.file);
     if let Ok(meta) = fs::metadata(&path) {
         let mtime = meta
             .modified()
@@ -58,7 +56,11 @@ pub fn apply_css_if_active(css: Vec<u8>, settings: &SettingsStore) -> Vec<u8> {
     }
 }
 
-pub fn copy_into_slot(slot: FontSlot, src: &Path) -> crate::error::Result<FontFile> {
+pub fn copy_into_slot(
+    slot: FontSlot,
+    src: &Path,
+    store: &SettingsStore,
+) -> crate::error::Result<String> {
     portable::ensure_layout()?;
     let fonts_dir = portable::fonts_dir()?;
 
@@ -74,44 +76,81 @@ pub fn copy_into_slot(slot: FontSlot, src: &Path) -> crate::error::Result<FontFi
     fs::File::open(src).and_then(|mut f| f.read_exact(&mut header))?;
     let kind = sniff_font(&header).ok_or_else(|| "无法识别的字体文件".to_string())?;
 
-    let dest_name = format!("{}.{ext}", slot.as_str(), ext = kind.extension());
+    let old = store.font_name(slot).map(str::to_owned);
+    let base = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("{}.{}", slot.as_str(), kind.extension()));
+    let mut dest_name = base.clone();
+    let mut n = 2u32;
+    while !slot_can_use_name(slot, &dest_name, old.as_deref(), store, &fonts_dir) {
+        dest_name = unique_name(&base, n);
+        n += 1;
+    }
+
     let dest = fonts_dir.join(&dest_name);
     let tmp = fonts_dir.join(format!(".{}.upload", slot.as_str()));
     fs::copy(src, &tmp)?;
-    remove_slot_files(&fonts_dir, slot);
+    if dest.exists() {
+        if let Err(err) = fs::remove_file(&dest) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+    }
     if let Err(err) = fs::rename(&tmp, &dest) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
-
-    let original_name = src
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| dest_name.clone());
-
-    Ok(FontFile {
-        file: dest_name,
-        original_name,
-    })
+    if let Some(old_name) = old {
+        if old_name != dest_name {
+            let used_elsewhere = FontSlot::ALL
+                .iter()
+                .any(|s| *s != slot && store.font_name(*s) == Some(old_name.as_str()));
+            if !used_elsewhere {
+                remove_font_file(&old_name);
+            }
+        }
+    }
+    Ok(dest_name)
 }
 
-pub fn delete_slot_files(slot: FontSlot) {
-    if let Ok(dir) = portable::fonts_dir() {
-        remove_slot_files(&dir, slot);
+fn slot_can_use_name(
+    slot: FontSlot,
+    name: &str,
+    old: Option<&str>,
+    store: &SettingsStore,
+    fonts_dir: &Path,
+) -> bool {
+    let used_by_other = FontSlot::ALL
+        .iter()
+        .any(|s| *s != slot && store.font_name(*s) == Some(name));
+    if used_by_other {
+        return false;
+    }
+    !fonts_dir.join(name).exists() || old == Some(name)
+}
+
+fn unique_name(base: &str, n: u32) -> String {
+    let path = Path::new(base);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(base);
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{n}.{ext}"),
+        None => format!("{stem}-{n}"),
     }
 }
 
-pub fn remove_slot_files(dir: &Path, slot: FontSlot) {
-    for ext in ["ttf", "otf", "woff", "woff2", "ttc"] {
-        let path = dir.join(format!("{}.{ext}", slot.as_str()));
-        let _ = fs::remove_file(path);
+pub fn remove_font_file(name: &str) {
+    if name.trim().is_empty() || Path::new(name).components().count() != 1 {
+        return;
+    }
+    if let Ok(dir) = portable::fonts_dir() {
+        let _ = fs::remove_file(dir.join(name));
     }
 }
 
 pub fn read_slot_font(store: &SettingsStore, slot: FontSlot) -> Option<(Vec<u8>, &'static str)> {
-    let file = store.font_file(slot)?;
-    let path = store.fonts_dir().join(&file.file);
+    let path = store.font_path(slot)?;
     let data = fs::read(&path).ok()?;
     let mime = sniff_font(&data)?.mime();
     Some((data, mime))

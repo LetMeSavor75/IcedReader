@@ -12,6 +12,10 @@
 //! pair files by name. CJK uses [`CJK_UNICODE_RANGE`]; the other three use
 //! [`LATIN_UNICODE_RANGE`]. This crate does not inject reader chrome.
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
 use crate::settings::FontSlot;
 
 pub const FAMILY_SERIF: &str = "IcedReaderSerif";
@@ -87,6 +91,194 @@ pub fn sniff_font(bytes: &[u8]) -> Option<FontKind> {
         b"wOF2" => Some(FontKind::Woff2),
         _ => None,
     }
+}
+
+/// Human-readable family name from the font's `name` table.
+///
+/// Reads TrueType/OpenType sfnt and TrueType Collections (first face).
+/// Prefers the typographic family (name ID 16) over the legacy family (1),
+/// and within that a localized name: zh-CN first, then zh-TW/HK, then en-US.
+/// WOFF/WOFF2 containers store compressed tables (no decoder dependency here),
+/// so they return `None` and the caller falls back to the uploaded file name.
+pub fn font_family_name(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    let sfnt_offset = if &bytes[0..4] == b"ttcf" {
+        if bytes.len() < 16 {
+            return None;
+        }
+        be_u32(bytes, 12)? as usize
+    } else {
+        0
+    };
+    let head = bytes.get(sfnt_offset..sfnt_offset + 4)?;
+    if head != b"OTTO" && head != b"true" && head != &[0u8, 1, 0, 0][..] {
+        return None;
+    }
+    let num_tables = be_u16(bytes, sfnt_offset + 4)? as usize;
+    if num_tables == 0 || num_tables > 4096 {
+        return None;
+    }
+    let dir_start = sfnt_offset + 12;
+    let dir_end = dir_start.checked_add(num_tables.checked_mul(16)?)?;
+    if dir_end > bytes.len() {
+        return None;
+    }
+    let mut name_table = None;
+    for i in 0..num_tables {
+        let rec = dir_start + i * 16;
+        if &bytes[rec..rec + 4] == b"name" {
+            let offset = be_u32(bytes, rec + 8)? as usize;
+            let length = be_u32(bytes, rec + 12)? as usize;
+            if offset.checked_add(length)? <= bytes.len() {
+                name_table = Some(&bytes[offset..offset + length]);
+            }
+            break;
+        }
+    }
+    parse_name_table(name_table?)
+}
+
+/// Path-based variant of [`font_family_name`] that reads only the header,
+/// table directory and `name` table (avoids slurping multi-MB CJK fonts).
+pub fn font_family_name_from_path(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < 12 {
+        return None;
+    }
+    let mut head = [0u8; 16];
+    let head_len = len.min(16) as usize;
+    file.read_exact(&mut head[..head_len]).ok()?;
+    let sfnt_offset = if &head[0..4] == b"ttcf" {
+        if head_len < 16 {
+            return None;
+        }
+        be_u32(&head, 12)? as u64
+    } else {
+        0
+    };
+    if sfnt_offset.checked_add(12)? > len {
+        return None;
+    }
+    let mut hdr = [0u8; 12];
+    read_at(&mut file, sfnt_offset, &mut hdr)?;
+    if &hdr[0..4] != b"OTTO" && &hdr[0..4] != b"true" && &hdr[0..4] != &[0u8, 1, 0, 0][..] {
+        return None;
+    }
+    let num_tables = u16::from_be_bytes([hdr[4], hdr[5]]) as usize;
+    if num_tables == 0 || num_tables > 4096 {
+        return None;
+    }
+    let dir_len = num_tables.checked_mul(16)?;
+    if sfnt_offset.checked_add(12)?.checked_add(dir_len as u64)? > len {
+        return None;
+    }
+    let mut dir = vec![0u8; dir_len];
+    read_at(&mut file, sfnt_offset + 12, &mut dir)?;
+    let mut name_table = None;
+    for i in 0..num_tables {
+        let rec = i * 16;
+        if &dir[rec..rec + 4] == b"name" {
+            let offset = be_u32(&dir, rec + 8)? as u64;
+            let length = be_u32(&dir, rec + 12)? as usize;
+            if offset.checked_add(length as u64)? > len || length > 1024 * 1024 {
+                return None;
+            }
+            let mut data = vec![0u8; length];
+            read_at(&mut file, offset, &mut data)?;
+            name_table = Some(data);
+            break;
+        }
+    }
+    parse_name_table(name_table.as_deref()?)
+}
+
+fn read_at(file: &mut File, offset: u64, buf: &mut [u8]) -> Option<()> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(buf).ok()?;
+    Some(())
+}
+
+fn parse_name_table(data: &[u8]) -> Option<String> {
+    if data.len() < 6 {
+        return None;
+    }
+    let count = be_u16(data, 2)? as usize;
+    let string_offset = be_u16(data, 4)? as usize;
+    let records_end = 6usize.checked_add(count.checked_mul(12)?)?;
+    if records_end > data.len() || string_offset > data.len() {
+        return None;
+    }
+    let mut best: Option<((u8, u8), String)> = None;
+    for i in 0..count {
+        let rec = 6 + i * 12;
+        let platform = be_u16(data, rec)?;
+        let encoding = be_u16(data, rec + 2)?;
+        let language = be_u16(data, rec + 4)?;
+        let name_id = be_u16(data, rec + 6)?;
+        if name_id != 1 && name_id != 16 {
+            continue;
+        }
+        let length = be_u16(data, rec + 8)? as usize;
+        let offset = be_u16(data, rec + 10)? as usize;
+        let start = string_offset.checked_add(offset)?;
+        let end = start.checked_add(length)?;
+        let raw = data.get(start..end)?;
+        let decoded = match platform {
+            0 | 3 => decode_utf16be(raw)?,
+            1 if encoding == 0 => raw.iter().map(|&b| b as char).collect(),
+            _ => continue,
+        };
+        let name = decoded
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let id_rank = if name_id == 16 { 1 } else { 0 };
+        let lang_rank = match platform {
+            3 => match language {
+                0x0804 => 5,
+                0x0404 | 0x0c04 => 4,
+                0x0409 => 3,
+                _ => 2,
+            },
+            0 => 2,
+            1 => 1,
+            _ => 0,
+        };
+        let score = (id_rank, lang_rank);
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, name));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
+fn be_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let b = bytes.get(at..at + 2)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at + 4)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn decode_utf16be(raw: &[u8]) -> Option<String> {
+    if raw.len() & 1 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    String::from_utf16(&units).ok()
 }
 
 pub fn font_override_css(urls: &FontUrls) -> String {
@@ -688,6 +880,96 @@ mod tests {
         assert_eq!(sniff_font(b"wOF2xxxx"), Some(FontKind::Woff2));
         assert_eq!(sniff_font(b"XXXX"), None);
         assert_eq!(sniff_font(b"AB"), None);
+    }
+
+    /// Minimal sfnt with a single `name` table: records are
+    /// (platform, encoding, language, nameId, text), platform 3 is UTF-16BE.
+    fn fake_sfnt(records: &[(u16, u16, u16, u16, &str)]) -> Vec<u8> {
+        let mut strings = Vec::new();
+        let mut recs = Vec::new();
+        for &(platform, encoding, language, name_id, text) in records {
+            let raw: Vec<u8> = if platform == 3 {
+                text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect()
+            } else {
+                text.bytes().collect()
+            };
+            let offset = strings.len() as u16;
+            strings.extend_from_slice(&raw);
+            recs.extend_from_slice(&platform.to_be_bytes());
+            recs.extend_from_slice(&encoding.to_be_bytes());
+            recs.extend_from_slice(&language.to_be_bytes());
+            recs.extend_from_slice(&name_id.to_be_bytes());
+            recs.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+            recs.extend_from_slice(&offset.to_be_bytes());
+        }
+        let mut name = Vec::new();
+        name.extend_from_slice(&0u16.to_be_bytes());
+        name.extend_from_slice(&(records.len() as u16).to_be_bytes());
+        name.extend_from_slice(&(6u16 + recs.len() as u16).to_be_bytes());
+        name.extend_from_slice(&recs);
+        name.extend_from_slice(&strings);
+
+        let mut font = Vec::new();
+        font.extend_from_slice(&[0, 1, 0, 0]);
+        font.extend_from_slice(&1u16.to_be_bytes());
+        font.extend_from_slice(&16u16.to_be_bytes());
+        font.extend_from_slice(&[0u8; 4]);
+        font.extend_from_slice(b"name");
+        font.extend_from_slice(&0u32.to_be_bytes());
+        font.extend_from_slice(&28u32.to_be_bytes());
+        font.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        font.extend_from_slice(&name);
+        font
+    }
+
+    #[test]
+    fn font_family_name_prefers_typographic_then_localized() {
+        let font = fake_sfnt(&[
+            (3, 1, 0x0409, 1, "Sample Song"),
+            (3, 1, 0x0409, 16, "Sample Family"),
+            (3, 1, 0x0804, 1, "示例宋体"),
+        ]);
+        assert_eq!(font_family_name(&font).as_deref(), Some("Sample Family"));
+
+        let font = fake_sfnt(&[
+            (3, 1, 0x0409, 1, "Sample Song"),
+            (3, 1, 0x0804, 1, "示例宋体"),
+        ]);
+        assert_eq!(font_family_name(&font).as_deref(), Some("示例宋体"));
+
+        let font = fake_sfnt(&[(1, 0, 0, 16, "Mac Family"), (3, 1, 0x0409, 1, "Win Family")]);
+        assert_eq!(font_family_name(&font).as_deref(), Some("Mac Family"));
+    }
+
+    #[test]
+    fn font_family_name_from_path_reads_only_the_name_table() {
+        let dir = std::env::temp_dir().join("icedreader-font-name-path");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.ttf");
+        let font = fake_sfnt(&[(3, 1, 0x0409, 1, "Path Family")]);
+        std::fs::write(&path, &font).unwrap();
+        assert_eq!(
+            font_family_name_from_path(&path).as_deref(),
+            Some("Path Family")
+        );
+        assert_eq!(font_family_name(&font).as_deref(), Some("Path Family"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn font_family_name_reads_ttc_and_skips_woff() {
+        let mut inner = fake_sfnt(&[(3, 1, 0x0409, 1, "Collection Face")]);
+        let table_offset = (16 + 28u32).to_be_bytes();
+        inner[20..24].copy_from_slice(&table_offset);
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&1u32.to_be_bytes());
+        ttc.extend_from_slice(&16u32.to_be_bytes());
+        ttc.extend_from_slice(&inner);
+        assert_eq!(font_family_name(&ttc).as_deref(), Some("Collection Face"));
+        assert_eq!(font_family_name(b"wOFF0123456789"), None);
     }
 
     #[test]

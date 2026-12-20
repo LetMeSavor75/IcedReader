@@ -32,7 +32,11 @@ import {
   type AppliedSpan,
   type HighlightAnchor,
 } from "./highlights";
-import { collectUsedFonts, type UsedFontReport } from "./usedFonts";
+import {
+  collectUsedFonts,
+  type CustomFontNames,
+  type UsedFontReport,
+} from "./usedFonts";
 import { COVER_FIT_STYLE_ID, ensureCoverFit } from "./coverFit";
 import { ensureWordNoteStyle } from "./wordNotes";
 import type { HighlightRecord } from "./types";
@@ -78,6 +82,8 @@ type Props = {
   html: string;
   restoreFraction: number;
   authorFamilies: string[];
+  /** Real family names of uploaded custom font slots (null when override off). */
+  customFontNames?: CustomFontNames | null;
   documentLang?: string | null;
   onProgress: (fraction: number) => void;
   onUsedFonts: (report: UsedFontReport) => void;
@@ -197,6 +203,7 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
     html,
     restoreFraction,
     authorFamilies,
+    customFontNames = null,
     documentLang,
     onProgress,
     onUsedFonts,
@@ -248,6 +255,8 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
   onFollowBookHrefRef.current = onFollowBookHref;
   const authorRef = useRef(authorFamilies);
   authorRef.current = authorFamilies;
+  const customFontNamesRef = useRef(customFontNames);
+  customFontNamesRef.current = customFontNames;
   const fontScaleRef = useRef(fontScale);
   fontScaleRef.current = fontScale;
   const highlightsRef = useRef(highlights);
@@ -998,11 +1007,23 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
               void ready.then(() => {
                 if (!live()) return;
                 paint(true);
-                onUsedFontsRef.current(collectUsedFonts(doc, authorRef.current));
+                onUsedFontsRef.current(
+                  collectUsedFonts(
+                    doc,
+                    authorRef.current,
+                    customFontNamesRef.current,
+                  ),
+                );
                 window.setTimeout(() => {
                   if (!live()) return;
                   paint(true);
-                  onUsedFontsRef.current(collectUsedFonts(doc, authorRef.current));
+                  onUsedFontsRef.current(
+                    collectUsedFonts(
+                      doc,
+                      authorRef.current,
+                      customFontNamesRef.current,
+                    ),
+                  );
                 }, 450);
               });
             });

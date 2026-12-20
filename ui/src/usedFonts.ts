@@ -75,7 +75,22 @@ const CANVAS = 48;
 const MATCH_RATIO = 6;
 const FIRST_CHARS = 12;
 
-export type UsedFontSource = "specified" | "fallback" | "generic";
+export type UsedFontSource = "specified" | "custom" | "fallback" | "generic";
+
+/** Injected `@font-face` aliases → the slot whose real family name should be shown. */
+const INJECTED_FACES: Record<string, "serif" | "sans" | "mono"> = {
+  icedreaderserif: "serif",
+  icedreadersans: "sans",
+  icedreadermono: "mono",
+};
+
+/** Real family names of the four uploaded slots, when custom fonts are active. */
+export type CustomFontNames = {
+  serif?: string | null;
+  sans?: string | null;
+  mono?: string | null;
+  cjk?: string | null;
+};
 
 export type UsedFontEntry = {
   family: string;
@@ -153,6 +168,7 @@ export function specifiedFamiliesFromReport(
 export function collectUsedFonts(
   doc: Document,
   authorFamilies: string[] = [],
+  customFontNames: CustomFontNames | null = null,
 ): UsedFontReport {
   const win = doc.defaultView;
   const root = doc.body ?? doc.documentElement;
@@ -192,6 +208,16 @@ export function collectUsedFonts(
     return ok;
   };
 
+  const customFaceName = (family: string, script: string): string | null => {
+    if (!customFontNames) return null;
+    const slot = INJECTED_FACES[family.toLowerCase()];
+    if (!slot) return null;
+    const name = isHanLike(script)
+      ? customFontNames.cjk
+      : customFontNames[slot];
+    return name?.trim() ? name : null;
+  };
+
   const missingSpecified = author.filter((family) => !fontInstalled(family));
   const missHan = probe([MISSING], "年");
   const missLatin = probe([MISSING], "A");
@@ -199,14 +225,17 @@ export function collectUsedFonts(
   // 微软雅黑) into the plane the panel shows; fallback-face comparisons and
   // reported fallback labels both live on that plane so a CSS alias and the
   // resolved face can actually match.
-  const cjkFallback = displayName(
+  const cjkFallbackSource =
     closestInstalled(CJK_FONTS, missHan, "年", fontInstalled, probe) ??
-      "（系统 CJK 默认）",
-  );
-  const latinFallback = displayName(
+    "（系统 CJK 默认）";
+  const cjkFallback =
+    customFaceName(cjkFallbackSource, "年") ?? displayName(cjkFallbackSource);
+  const latinFallbackSource =
     closestInstalled(LATIN_FONTS, missLatin, "A", fontInstalled, probe) ??
-      "（系统西文默认）",
-  );
+    "（系统西文默认）";
+  const latinFallback =
+    customFaceName(latinFallbackSource, "A") ??
+    displayName(latinFallbackSource);
 
   const tallies = new Map<
     string,
@@ -258,6 +287,10 @@ export function collectUsedFonts(
         displayName(family).toLowerCase() === fallbackName.toLowerCase();
       if (!paintsOwn && !isFallbackFace) continue;
       if (sameGlyph(actual, probe([family], ch))) {
+        const custom = customFaceName(family, script);
+        if (custom) {
+          return { family: custom, source: "custom" as const };
+        }
         return { family: displayName(family), source: "specified" as const };
       }
     }
@@ -369,6 +402,7 @@ function displayName(family: string): string {
 }
 
 function sourceRank(s: UsedFontSource): number {
+  if (s === "custom") return 0;
   if (s === "specified") return 0;
   if (s === "generic") return 1;
   return 2;

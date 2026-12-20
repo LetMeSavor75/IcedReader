@@ -334,11 +334,35 @@ body {
 }
 
 .font-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   color: #c8bfb4;
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.font-file-name,
+.font-file-family {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.font-file-sep {
+  color: #8f877e;
+  flex: none;
+}
+
+.font-file-family {
+  color: #a79d92;
+}
+
+.font-file-missing {
+  color: #d9a37a;
+  flex: none;
 }
 
 .font-spec {
