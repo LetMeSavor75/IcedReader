@@ -179,16 +179,18 @@ pub fn join_title(
     publisher: &str,
     isbn: &str,
 ) -> String {
-    let title = title.trim();
+    // Use the same field cleaning as set_book_meta everywhere, so the panel
+    // preview and the saved display/file name always agree.
+    let title = clean_title(title);
     if title.is_empty() {
         return String::new();
     }
     // The one `_` slot: between 书名 and 副标题 only.
-    let mut head = title.to_string();
-    let subtitle = subtitle.trim();
+    let mut head = title;
+    let subtitle = clean_title(subtitle);
     if !subtitle.is_empty() {
         head.push_str(TITLE_JOIN_SEP);
-        head.push_str(subtitle);
+        head.push_str(&subtitle);
     }
     // Everything after 副标题 joins with ` - `.
     let mut parts = Vec::with_capacity(7);
@@ -206,14 +208,14 @@ pub fn join_title(
         parts.push(with_suffix(&translator, TRANSLATOR_SUFFIX));
     }
     for p in [year, publisher] {
-        let p = p.trim();
+        let p = clean_title(p);
         if !p.is_empty() {
-            parts.push(p.to_string());
+            parts.push(p);
         }
     }
-    let isbn = isbn.trim();
+    let isbn = clean_title(isbn);
     if !isbn.is_empty() {
-        parts.push(with_label(isbn, ISBN_LABEL));
+        parts.push(with_label(&isbn, ISBN_LABEL));
     }
     parts.join(FIELD_SEP)
 }

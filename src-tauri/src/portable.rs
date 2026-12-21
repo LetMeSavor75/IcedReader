@@ -106,6 +106,20 @@ pub fn import_book_to(src: &Path, library: &Path) -> io::Result<PathBuf> {
     let dest = lib_n.join(&name);
     if dest.exists() {
         if dest.is_file() {
+            // On case-insensitive NTFS the existing entry may differ only in
+            // case (`DEMO.EPUB` imported over `demo.epub`). Return the real
+            // on-disk name so signal-cache keys match the shelf listing.
+            if let Ok(read) = fs::read_dir(&lib_n) {
+                if let Some(actual) = read.filter_map(|e| e.ok()).find_map(|e| {
+                    let entry_name = e.file_name();
+                    entry_name
+                        .to_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                        .then(|| e.path())
+                }) {
+                    return Ok(actual);
+                }
+            }
             return Ok(dest);
         }
         return Err(io::Error::new(
@@ -139,6 +153,8 @@ fn safe_filename(name: &str) -> String {
         .collect();
     if mapped.is_empty() {
         format!("book.{DEFAULT_BOOK_EXTENSION}")
+    } else if crate::library::is_reserved_windows_name(&mapped) {
+        format!("_{mapped}")
     } else {
         mapped
     }
@@ -193,5 +209,28 @@ mod tests {
             .filter(|n| n.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
+        assert_eq!(safe_filename("CON.epub"), "_CON.epub");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn case_only_existing_name_returns_the_real_disk_casing() {
+        let root = std::env::temp_dir().join("icedreader-import-case-test");
+        let lib = root.join("library");
+        let src_dir = root.join("src");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(lib.join("demo.epub"), b"existing").unwrap();
+        let src = src_dir.join("DEMO.EPUB");
+        fs::write(&src, b"new").unwrap();
+        let copied = import_book_to(&src, &lib).unwrap();
+        assert_eq!(
+            copied.file_name().unwrap().to_str().unwrap(),
+            "demo.epub",
+            "return the existing entry's real casing"
+        );
+        assert_eq!(fs::read(&copied).unwrap(), b"existing");
+        let _ = fs::remove_dir_all(&root);
     }
 }

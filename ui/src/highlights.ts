@@ -290,14 +290,51 @@ function recordSpan(
  * regenerated) by searching its excerpt. Looks for the whole excerpt first,
  * then head+tail. Returns the char interval, or null when unrecoverable.
  */
+function normalizedDocText(texts: Text[]): { text: string; map: number[] } {
+  const raw = plainText(texts);
+  let text = "";
+  const map: number[] = [];
+  let pendingSpace = false;
+  let started = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      if (started) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      text += " ";
+      map.push(i);
+      pendingSpace = false;
+    }
+    text += ch;
+    map.push(i);
+    started = true;
+  }
+  return { text, map };
+}
+
 function anchorByExcerpt(
   texts: Text[],
   rec: HighlightRecord,
 ): { from: number; to: number } | null {
   const excerpt = normalizeText(rec.text);
   if (excerpt.length < 2) return null;
-  const docText = plainText(texts);
+  const { text: docText, map } = normalizedDocText(texts);
   if (docText.length === 0) return null;
+  const span = (fromNorm: number, toNorm: number) => {
+    if (fromNorm < 0 || toNorm <= fromNorm || toNorm > map.length) return null;
+    const from = map[fromNorm];
+    const to = map[toNorm - 1] + 1;
+    return to > from ? { from, to } : null;
+  };
+
+  // Whole excerpt match in the same whitespace-normalised space the stored
+  // excerpt uses (raw text nodes keep source indentation/newlines).
+  const whole = docText.indexOf(excerpt);
+  if (whole >= 0) {
+    return span(whole, whole + excerpt.length);
+  }
 
   const headLen = Math.min(24, excerpt.length);
   const head = excerpt.slice(0, headLen);
@@ -311,19 +348,14 @@ function anchorByExcerpt(
   }
   if (at < 0) return null;
 
-  // Whole excerpt match (whitespace-normalised lines usually match exactly).
-  const whole = docText.indexOf(excerpt, at);
-  if (whole >= 0) {
-    return { from: whole, to: whole + excerpt.length };
-  }
   // Tail match after head.
   const tailLen = Math.min(24, excerpt.length);
   const tail = excerpt.slice(-tailLen);
   const tailAt = docText.indexOf(tail, at + headLen);
-  if (tailAt > at) {
-    return { from: at, to: tailAt + tail.length };
+  if (tailAt > at + headLen) {
+    return span(at, tailAt + tail.length);
   }
-  return { from: at, to: at + headLen };
+  return span(at, at + headLen);
 }
 
 export type RangeResult = {
@@ -522,7 +554,7 @@ export function anchorOverlapInfo(
   const overlapIds: string[] = [];
   let containedId: string | null = null;
   for (const rec of records) {
-    const span = recordSpan(texts, prefix, rec);
+    const span = recordSpan(texts, prefix, rec) ?? anchorByExcerpt(texts, rec);
     if (!span) continue;
     if (mine.from < span.to && span.from < mine.to) {
       overlapIds.push(rec.id);

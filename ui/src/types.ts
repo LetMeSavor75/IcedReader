@@ -202,14 +202,23 @@ export function slotLabel(id: FontSlotId): string {
   return FONT_SLOTS.find((s) => s.id === id)?.label ?? id;
 }
 
+export function decodeUriPart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function normHref(href: string, keepFragment = false): string {
   const hash = href.indexOf("#");
-  const filePart = (hash >= 0 ? href.slice(0, hash) : href)
-    .split("?")[0]
+  const filePart = decodeUriPart(
+    (hash >= 0 ? href.slice(0, hash) : href).split("?")[0],
+  )
     .replace(/^\/+/, "")
     .toLowerCase();
   if (!keepFragment || hash < 0) return filePart;
-  const fragment = href.slice(hash + 1).split("?")[0];
+  const fragment = decodeUriPart(href.slice(hash + 1).split("?")[0]);
   return fragment ? `${filePart}#${fragment}` : filePart;
 }
 

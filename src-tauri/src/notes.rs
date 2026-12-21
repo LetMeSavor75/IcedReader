@@ -5,15 +5,21 @@
 //! 「这台机器上，书的档案文件叫什么路径」这一个事实（`notes_path_for`），
 //! 以及**落档**（首次进入书架时写 `originalBookFile` / `md5`，只写一次）。
 
-pub use iced_reader_core::notes::{notes_of, split_excerpt, update_pos, upsert, NoteEntry};
+pub use iced_reader_core::notes::{
+    notes_of, split_excerpt, stored_highlights, update_pos, upsert, NoteEntry,
+};
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use iced_reader_core::{read_meta_file, write_meta_file};
 
 /// 书伴生 md 的路径（`示例书.epub` → `<library>/示例书.epub.md`）。
-pub fn notes_path_for(dir: &std::path::Path, file_name: &str) -> std::path::PathBuf {
-    dir.join(format!("{file_name}.md"))
+/// 只接受书库内的单层普通文件名；路径分隔符 / `..` / 绝对路径一律拒绝。
+pub fn notes_path_for(
+    dir: &std::path::Path,
+    file_name: &str,
+) -> crate::error::Result<std::path::PathBuf> {
+    crate::library::meta_path_for(dir, file_name)
 }
 
 /// Serialises every read-modify-write of companion md files. Highlights,
@@ -46,7 +52,7 @@ pub fn stamp_import_identity(
     file_name: &str,
 ) -> crate::error::Result<bool> {
     let dir = crate::portable::library_dir()?;
-    let md = notes_path_for(&dir, file_name);
+    let md = notes_path_for(&dir, file_name)?;
     let mut meta = read_meta_file(&md)?.unwrap_or_default();
     if meta.original_book_file.is_some() && meta.md5.is_some() {
         return Ok(false);

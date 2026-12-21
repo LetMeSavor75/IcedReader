@@ -59,7 +59,32 @@ pub fn rewrite_html_paths(html: &str, resource_base: &str, chapter_file: &str) -
             out.push_str(&html[i..]);
             break;
         };
-        out.push_str(&rewrite_tag(&html[i..tag_end], resource_base, chapter_file));
+        let tag = &html[i..tag_end];
+        let tag_name = start_tag_name(tag);
+        if tag_name.eq_ignore_ascii_case("style") {
+            out.push_str(&rewrite_tag(tag, resource_base, chapter_file));
+            if let Some(rel) = find_ci(&html[tag_end..], "</style>") {
+                let close_at = tag_end + rel;
+                out.push_str(&rewrite_css_urls(
+                    &html[tag_end..close_at],
+                    resource_base,
+                    chapter_file,
+                    '"',
+                ));
+                out.push_str(&html[close_at..close_at + "</style>".len()]);
+                i = close_at + "</style>".len();
+            } else {
+                out.push_str(&rewrite_css_urls(
+                    &html[tag_end..],
+                    resource_base,
+                    chapter_file,
+                    '"',
+                ));
+                break;
+            }
+            continue;
+        }
+        out.push_str(&rewrite_tag(tag, resource_base, chapter_file));
         i = tag_end;
     }
     out
@@ -275,7 +300,8 @@ fn rewrite_tag(tag: &str, resource_base: &str, chapter_file: &str) -> String {
         let (value, quote, next) = parse_attr_value(tag, i);
         i = next;
         let new_val = if should_rewrite(tag_name, name) {
-            rewrite_attr(name, value, resource_base, chapter_file)
+            let css_quote = if quote == Some('"') { '\'' } else { '"' };
+            rewrite_attr(name, value, resource_base, chapter_file, css_quote)
         } else {
             value.to_string()
         };
@@ -329,41 +355,104 @@ fn parse_attr_value(tag: &str, start: usize) -> (&str, Option<char>, usize) {
 fn should_rewrite(tag_name: &str, attr: &str) -> bool {
     let attr = attr.to_ascii_lowercase();
     match attr.as_str() {
-        "src" | "srcset" | "href" | "poster" | "xlink:href" => true,
+        "src" | "srcset" | "href" | "poster" | "xlink:href" | "style" => true,
         "data" => tag_name.eq_ignore_ascii_case("object"),
         _ => false,
     }
 }
 
-fn rewrite_attr(name: &str, value: &str, resource_base: &str, chapter_file: &str) -> String {
+fn rewrite_attr(
+    name: &str,
+    value: &str,
+    resource_base: &str,
+    chapter_file: &str,
+    css_quote: char,
+) -> String {
     if name.eq_ignore_ascii_case("srcset") {
         return rewrite_srcset(value, resource_base, chapter_file);
+    }
+    if name.eq_ignore_ascii_case("style") {
+        return rewrite_css_urls(value, resource_base, chapter_file, css_quote);
     }
     rewrite_url(value, resource_base, chapter_file)
 }
 
 fn rewrite_srcset(value: &str, resource_base: &str, chapter_file: &str) -> String {
-    value
-        .split(',')
-        .map(|part| {
-            let part = part.trim();
-            if part.is_empty() {
-                return String::new();
-            }
-            let mut bits = part.split_whitespace();
-            let Some(url) = bits.next() else {
-                return part.to_string();
+    // Parse candidates instead of splitting on every comma: a `data:` URI
+    // contains a comma that is part of the URL, not a candidate separator.
+    let s = value.trim();
+    let bytes = s.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == b',' || is_space(bytes[i])) {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let url_start = i;
+        let is_data = s[url_start..].len() >= 5
+            && s.as_bytes()[url_start..url_start + 5].eq_ignore_ascii_case(b"data:");
+        while i < bytes.len() && !is_space(bytes[i]) && (is_data || bytes[i] != b',') {
+            i += 1;
+        }
+        let url = &s[url_start..i];
+        if url.is_empty() {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && is_space(bytes[i]) {
+            i += 1;
+        }
+        let desc_start = i;
+        while i < bytes.len() && bytes[i] != b',' {
+            i += 1;
+        }
+        let desc = s[desc_start..i].trim();
+        let rewritten = rewrite_url(url, resource_base, chapter_file);
+        if desc.is_empty() {
+            out.push(rewritten);
+        } else {
+            out.push(format!("{rewritten} {desc}"));
+        }
+        if i < bytes.len() && bytes[i] == b',' {
+            i += 1;
+        }
+    }
+    out.join(", ")
+}
+
+fn rewrite_css_urls(css: &str, resource_base: &str, chapter_file: &str, quote: char) -> String {
+    let lower = css.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(css.len() + 32);
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i + 4 <= bytes.len() {
+        if &bytes[i..i + 4] == b"url(" {
+            let Some(rel) = lower[i + 4..].find(')') else {
+                break;
             };
-            let rewritten = rewrite_url(url, resource_base, chapter_file);
-            let rest: Vec<&str> = bits.collect();
-            if rest.is_empty() {
-                rewritten
-            } else {
-                format!("{rewritten} {}", rest.join(" "))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+            let end = i + 4 + rel;
+            let raw = css[i + 4..end]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'');
+            out.push_str(&css[last..i]);
+            let rewritten = rewrite_url(raw, resource_base, chapter_file);
+            out.push_str("url(");
+            out.push(quote);
+            out.push_str(&rewritten);
+            out.push(quote);
+            out.push(')');
+            last = end + 1;
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&css[last..]);
+    out
 }
 
 fn rewrite_url(value: &str, resource_base: &str, chapter_file: &str) -> String {
@@ -786,6 +875,26 @@ mod tests {
         );
         assert!(out.contains("<img"));
         assert!(!out.contains("src=\"pic.png\""), "{out}");
+    }
+
+    #[test]
+    fn rewrite_handles_data_srcset_and_css_urls() {
+        let html = r#"<img srcset="data:image/png;base64,AAA 1x, ../img/a.png 2x"><p style="background: url(bg.png)">x</p><style>.a { background: url('../img/c.png'); }</style>"#;
+        let out = rewrite_html_paths(html, "http://icedreader.localhost/book/t/", "/OPS/ch.html");
+        assert!(
+            out.contains(
+                "data:image/png;base64,AAA 1x, http://icedreader.localhost/book/t/img/a.png 2x"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("background: url('http://icedreader.localhost/book/t/OPS/bg.png')"),
+            "{out}"
+        );
+        assert!(
+            out.contains("url(\"http://icedreader.localhost/book/t/img/c.png\")"),
+            "{out}"
+        );
     }
 
     #[test]

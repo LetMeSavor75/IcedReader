@@ -79,6 +79,9 @@ export default function App() {
   const [chromeOn, setChromeOn] = useState(false);
   /** Narrow-window overflow menu in the top bar (reading view only). */
   const [topMenuOpen, setTopMenuOpen] = useState(false);
+  /** 字号连点的挂起目标值 + 请求序号（防止旧响应覆盖新值）。 */
+  const pendingFontScale = useRef<number | null>(null);
+  const fontScaleSeq = useRef(0);
   /** 「跳到全书位置」输入浮层。 */
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpValue, setJumpValue] = useState("");
@@ -241,6 +244,7 @@ export default function App() {
     ): Promise<boolean> => {
       const b = bookRef.current;
       if (!b) return false;
+      const bookId = b.id;
       try {
         const rec = await invoke<HighlightRecord>("add_annotation", {
           fileName: fileNameOf(b),
@@ -254,7 +258,9 @@ export default function App() {
           color,
           pos,
         });
-        setHighlights((prev) => [...prev, rec]);
+        if (bookRef.current?.id === bookId) {
+          setHighlights((prev) => [...prev, rec]);
+        }
         return true;
       } catch (err) {
         setError(String(err));
@@ -268,12 +274,14 @@ export default function App() {
   const updateHighlightPos = useCallback(async (id: string, pos: number) => {
     const b = bookRef.current;
     if (!b) return;
+    const bookId = b.id;
     try {
       await invoke("set_annotation_pos", {
         fileName: fileNameOf(b),
         id,
         pos,
       });
+      if (bookRef.current?.id !== bookId) return;
       setHighlights((prev) => prev.map((h) => (h.id === id ? { ...h, pos } : h)));
     } catch {
       /* 回填失败不致命：下次打开这本书时仍可再试 */
@@ -283,6 +291,7 @@ export default function App() {
   const deleteHighlight = useCallback(async (id: string) => {
     const b = bookRef.current;
     if (!b) return;
+    const bookId = b.id;
     const note = notesRef.current[id];
     const preview = note ? (note.length > 60 ? `${note.slice(0, 60)}…` : note) : "";
     // 原生对话框（与删书同一套）：`window.confirm` 在 WebView2 里既不弹框也
@@ -303,6 +312,7 @@ export default function App() {
         fileName: fileNameOf(b),
         id,
       });
+      if (bookRef.current?.id !== bookId) return;
       setHighlights((prev) => prev.filter((h) => h.id !== id));
       setNotesById((prev) => {
         const next = { ...prev };
@@ -318,6 +328,7 @@ export default function App() {
   const deleteNote = useCallback(async (id: string): Promise<boolean> => {
     const b = bookRef.current;
     if (!b) return false;
+    const bookId = b.id;
     const note = notesRef.current[id];
     if (note === undefined) return false;
     const preview = note.length > 60 ? `${note.slice(0, 60)}…` : note;
@@ -336,11 +347,13 @@ export default function App() {
         fileName: fileNameOf(b),
         id,
       });
-      setNotesById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
+      if (bookRef.current?.id === bookId) {
+        setNotesById((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
       return true;
     } catch (err) {
       setError(String(err));
@@ -353,6 +366,7 @@ export default function App() {
     async (id: string, note: string): Promise<boolean> => {
       const b = bookRef.current;
       if (!b) return false;
+      const bookId = b.id;
       const cleaned = note.trim();
       try {
         await invoke("save_note", {
@@ -361,12 +375,14 @@ export default function App() {
           id,
           note: cleaned,
         });
-        setNotesById((prev) => {
-          const next = { ...prev };
-          if (cleaned) next[id] = cleaned;
-          else delete next[id];
-          return next;
-        });
+        if (bookRef.current?.id === bookId) {
+          setNotesById((prev) => {
+            const next = { ...prev };
+            if (cleaned) next[id] = cleaned;
+            else delete next[id];
+            return next;
+          });
+        }
         return true;
       } catch (err) {
         setError(String(err));
@@ -484,7 +500,12 @@ export default function App() {
       fraction: restoreFraction,
     };
     flushProgress();
-  }, [book, current, restoreFraction, flushProgress]);
+    // Only on book/chapter/restore change — not on unrelated `book` object
+    // updates such as chapterChars arriving from background analysis, which
+    // would overwrite progress from pages turned meanwhile with the stale
+    // open-time restoreFraction.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book?.id, book?.progressKey, current?.href, restoreFraction, flushProgress]);
 
   useEffect(() => {
     if (!book) {
@@ -581,16 +602,22 @@ export default function App() {
 
   const bumpFontScale = useCallback(
     async (delta: number) => {
-      const current = fonts?.fontScale ?? 100;
-      const nextScale = Math.min(160, Math.max(80, current + delta));
-      if (nextScale === current) return;
+      const base = pendingFontScale.current ?? fonts?.fontScale ?? 100;
+      const nextScale = Math.min(160, Math.max(80, base + delta));
+      if (nextScale === base) return;
+      pendingFontScale.current = nextScale;
+      const seq = ++fontScaleSeq.current;
       try {
         const next = await invoke<FontSettings>("set_font_scale", {
           fontScale: nextScale,
         });
+        if (seq !== fontScaleSeq.current) return;
+        pendingFontScale.current = null;
         setFonts(next);
         setRestoreFraction(lastFraction.current);
       } catch (err) {
+        if (seq !== fontScaleSeq.current) return;
+        pendingFontScale.current = null;
         setError(String(err));
       }
     },
@@ -774,6 +801,7 @@ export default function App() {
     setTocOpen(false);
     setHighlightsOpen(false);
     setPendingHighlight(null);
+    setPendingFragment(null);
     await loadLibrary();
   }, [persistReadingPosition, loadLibrary]);
 
@@ -814,6 +842,7 @@ export default function App() {
         setTocOpen(false);
         setHighlightsOpen(false);
         setPendingHighlight(null);
+        setPendingFragment(null);
         void loadLibrary();
       } catch (err) {
         setError(String(err));
@@ -821,6 +850,7 @@ export default function App() {
         setTocOpen(false);
         setHighlightsOpen(false);
         setPendingHighlight(null);
+        setPendingFragment(null);
         void loadLibrary();
       } finally {
         setBusy(false);
@@ -934,8 +964,10 @@ export default function App() {
       const hashAt = href.indexOf("#");
       const frag =
         hashAt >= 0 ? href.slice(hashAt + 1).split("?")[0] : "";
-      setPendingFragment(frag || null);
       if (i === indexRef.current) {
+        // Same chapter: consume the jump immediately; never leave a stale
+        // pending fragment for a later relayout to re-apply.
+        setPendingFragment(null);
         if (frag) {
           frameRef.current?.goToFragment(frag);
         } else if (isPdfRef.current) {
@@ -949,9 +981,11 @@ export default function App() {
         return;
       }
       if (isPdfRef.current) {
+        setPendingFragment(null);
         pdfGoTo(i, 0);
         return;
       }
+      setPendingFragment(frag || null);
       flushProgress();
       lastFraction.current = 0;
       setRestoreFraction(0);
@@ -1015,7 +1049,10 @@ export default function App() {
   );
 
   const confirmJump = () => {
-    const n = Number(jumpValue);
+    const raw = jumpValue.trim();
+    // Empty / hex / exponent / garbage must not become 0 and close the popup.
+    if (!raw || !/^[+-]?(\d+\.?\d*|\.\d+)$/.test(raw)) return;
+    const n = Number(raw);
     if (!Number.isFinite(n)) return;
     if (isPdfRef.current) {
       jumpToPdfPage(n);
@@ -1051,7 +1088,12 @@ export default function App() {
   }, []);
 
   const scheduleHideChrome = useCallback(() => {
-    if (fontOpenRef.current || tocOpenRef.current || highlightsOpenRef.current) {
+    if (
+      fontOpenRef.current ||
+      tocOpenRef.current ||
+      highlightsOpenRef.current ||
+      topMenuOpenRef.current
+    ) {
       return;
     }
     if (hideChromeTimer.current !== null) {
@@ -1104,9 +1146,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (fullscreen && (fontOpen || tocOpen || highlightsOpen)) setChromeOn(true);
+    if (fullscreen && (fontOpen || tocOpen || highlightsOpen || topMenuOpen)) {
+      setChromeOn(true);
+    }
     if (!fullscreen) setChromeOn(false);
-  }, [fullscreen, fontOpen, tocOpen, highlightsOpen]);
+  }, [fullscreen, fontOpen, tocOpen, highlightsOpen, topMenuOpen]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1160,6 +1204,16 @@ export default function App() {
       }
       if (editing) return;
       if (!bookRef.current) return;
+      // A focused button/link/menu item owns Space/Enter activation; don't let
+      // the global PDF pager steal Space from the top-bar or side-panel button.
+      const interactive = !!(
+        t &&
+        typeof t.closest === "function" &&
+        t.closest(
+          "button, a[href], [role='button'], [role='menuitem'], [role='tab'], summary",
+        )
+      );
+      if (interactive && (e.key === " " || e.key === "Enter")) return;
       // PDF：滚动就是滚动 —— 左右键翻页（双页按跨页），PageDown/Space 滚一屏，
       // Home/End 到首/末页。EPUB 的按键语义一字未改（下面那两条老规矩）。
       if (isPdfRef.current) {

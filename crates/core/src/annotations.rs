@@ -172,6 +172,22 @@ impl AnnotationStore {
         Ok(out)
     }
 
+    /// Which book file's md actually holds `id` (checking numbered-copy aliases
+    /// too), or `None` when no md contains it. Used by note writes so an edit
+    /// lands in the same file the record was read from.
+    pub fn locate_book(
+        &self,
+        file_name: &str,
+        id: &str,
+    ) -> Result<Option<String>, crate::CoreError> {
+        for book in self.books_for(file_name) {
+            if self.read_all(&book)?.iter().any(|s| s.highlight.id == id) {
+                return Ok(Some(book));
+            }
+        }
+        Ok(None)
+    }
+
     /// Insert or replace (same id) one highlight. Takes the book's **file name**
     /// (`示例书.epub`), which is what locates the md.
     ///

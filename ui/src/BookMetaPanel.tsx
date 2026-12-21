@@ -21,24 +21,24 @@ export function joinPreview(f: {
   publisher: string;
   isbn: string;
 }): string {
-  const title = f.title.trim();
+  const cleanTitle = (s: string) => s.replace(/\s+/g, " ").trim();
+  const foldPeople = (s: string) => cleanTitle(s.replace(/\u3001/g, ", "));
+  const title = cleanTitle(f.title);
   if (!title) return "";
   let head = title;
-  const subtitle = f.subtitle.trim();
+  const subtitle = cleanTitle(f.subtitle);
   if (subtitle) head += " _ " + subtitle;
-  const foldPeople = (s: string) =>
-    s.replace(/\u3001/g, ", ").replace(/\s+/g, " ").trim();
   const parts = [head];
-  const volume = f.volume.trim();
+  const volume = cleanTitle(f.volume);
   if (volume) parts.push(volume);
   const author = foldPeople(f.author);
   if (author) parts.push(author);
   const translator = foldPeople(f.translator);
   if (translator) parts.push(/译$/.test(translator) ? translator : `${translator} 译`);
-  for (const v of [f.year.trim(), f.publisher.trim()]) {
+  for (const v of [cleanTitle(f.year), cleanTitle(f.publisher)]) {
     if (v) parts.push(v);
   }
-  const isbn = f.isbn.trim();
+  const isbn = cleanTitle(f.isbn);
   if (isbn) parts.push(/^isbn/i.test(isbn) ? isbn : `ISBN ${isbn}`);
   return parts.join(" - ");
 }

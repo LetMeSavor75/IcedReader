@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::PdfDoc;
+use crate::{sample_page_indices, PdfDoc};
 
 /// How many pages the text-layer census samples.
 const SAMPLE_PAGES: usize = 24;
@@ -77,11 +77,10 @@ pub struct PdfQuality {
 /// content streams (no rasterising).
 pub fn analyze(doc: &PdfDoc) -> PdfQuality {
     let pages = doc.page_count();
-    let step = (pages / SAMPLE_PAGES).max(1);
     let mut sampled = 0usize;
     let mut visible_pages = 0usize;
     let mut invisible_pages = 0usize;
-    for index in (0..pages).step_by(step).take(SAMPLE_PAGES) {
+    for index in sample_page_indices(pages, SAMPLE_PAGES) {
         let Ok(stats) = doc.page_content_stats(index) else {
             continue;
         };
@@ -101,8 +100,8 @@ pub fn analyze(doc: &PdfDoc) -> PdfQuality {
         TextLayer::MachineReadable
     } else if visible_pages == 0 {
         TextLayer::OcrLayer
-    } else if visible_pages >= sampled / 2 {
-        // Mostly text with a few image-only pages (covers, plates).
+    } else if visible_pages * 2 > sampled {
+        // Strictly mostly text with a few image-only pages (covers, plates).
         TextLayer::MachineReadable
     } else {
         TextLayer::Mixed

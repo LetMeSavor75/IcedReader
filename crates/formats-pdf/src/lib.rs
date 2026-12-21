@@ -14,7 +14,7 @@
 //! come out blank. Rasterisation quality and timings are recorded in
 //! `docs/ideas/pdf.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -476,15 +476,38 @@ impl PdfDoc {
             census(&content, &mut stats);
         }
         if let Ok((Some(resources), _)) = self.doc.get_page_resources(page_id) {
-            self.walk_resources(resources, &mut stats, 0);
+            let mut seen_images = HashSet::new();
+            let mut visited_forms = HashSet::new();
+            let mut form_bytes = 0usize;
+            self.walk_resources(
+                resources,
+                &mut stats,
+                0,
+                &mut seen_images,
+                &mut visited_forms,
+                &mut form_bytes,
+            );
         }
         Ok(stats)
     }
 
     /// Collect the fonts and operators reachable from a resource dictionary,
-    /// recursing into form XObjects (depth-capped: see `MAX_FORM_DEPTH`).
-    fn walk_resources(&self, resources: &Dictionary, stats: &mut PageContentStats, depth: usize) {
+    /// recursing into form XObjects (depth-capped: see `MAX_FORM_DEPTH`). Form
+    /// streams are decompressed with a per-stream and per-page byte budget, and
+    /// repeated image/form references are only counted once.
+    fn walk_resources(
+        &self,
+        resources: &Dictionary,
+        stats: &mut PageContentStats,
+        depth: usize,
+        seen_images: &mut HashSet<ObjectId>,
+        visited_forms: &mut HashSet<ObjectId>,
+        form_bytes: &mut usize,
+    ) {
         const MAX_FORM_DEPTH: usize = 6;
+        const MAX_FORMS_PER_PAGE: usize = 128;
+        const MAX_FORM_STREAM_BYTES: usize = 8 * 1024 * 1024;
+        const MAX_FORM_TOTAL_BYTES: usize = 16 * 1024 * 1024;
         if depth > MAX_FORM_DEPTH {
             return;
         }
@@ -516,6 +539,10 @@ impl PdfDoc {
             return;
         };
         for (_, value) in xobjects.iter() {
+            let obj_id = match value {
+                Object::Reference(id) => Some(*id),
+                _ => None,
+            };
             let Some(stream) = self.resolve(value).and_then(|obj| obj.as_stream().ok()) else {
                 continue;
             };
@@ -526,6 +553,11 @@ impl PdfDoc {
                 .and_then(|obj| obj.as_name().ok())
                 .unwrap_or_default();
             if subtype != b"Form" {
+                if let Some(id) = obj_id {
+                    if !seen_images.insert(id) {
+                        continue;
+                    }
+                }
                 stats.image_objects += 1;
                 stats.image_bytes += stream.content.len();
                 let width = stream
@@ -547,10 +579,25 @@ impl PdfDoc {
                 }
                 continue;
             }
+            if stats.forms >= MAX_FORMS_PER_PAGE {
+                break;
+            }
+            if let Some(id) = obj_id {
+                if !visited_forms.insert(id) {
+                    continue;
+                }
+            }
             stats.forms += 1;
-            if let Ok(bytes) = stream.decompressed_content() {
-                if let Ok(content) = lopdf::content::Content::decode(&bytes) {
-                    census(&content, stats);
+            if *form_bytes < MAX_FORM_TOTAL_BYTES {
+                if let Ok(bytes) = stream.decompressed_content_with_limit(MAX_FORM_STREAM_BYTES) {
+                    if *form_bytes + bytes.len() <= MAX_FORM_TOTAL_BYTES {
+                        *form_bytes += bytes.len();
+                        if let Ok(content) = lopdf::content::Content::decode(&bytes) {
+                            census(&content, stats);
+                        }
+                    } else {
+                        *form_bytes = MAX_FORM_TOTAL_BYTES;
+                    }
                 }
             }
             if let Some(inner) = stream
@@ -560,7 +607,14 @@ impl PdfDoc {
                 .and_then(|obj| self.resolve(obj))
                 .and_then(|obj| obj.as_dict().ok())
             {
-                self.walk_resources(inner, stats, depth + 1);
+                self.walk_resources(
+                    inner,
+                    stats,
+                    depth + 1,
+                    seen_images,
+                    visited_forms,
+                    form_bytes,
+                );
             }
         }
     }
@@ -607,9 +661,8 @@ impl PdfDoc {
     pub fn visible_text_risk(&self) -> Vec<String> {
         const TEXT_RISK_PAGES: usize = 24;
         let pages = self.page_count();
-        let step = (pages / TEXT_RISK_PAGES).max(1);
         let mut offenders: Vec<String> = Vec::new();
-        for index in (0..pages).step_by(step).take(TEXT_RISK_PAGES) {
+        for index in sample_page_indices(pages, TEXT_RISK_PAGES) {
             let Ok(stats) = self.page_content_stats(index) else {
                 continue;
             };
@@ -855,6 +908,28 @@ impl PdfDoc {
             encode_ms,
         })
     }
+}
+
+/// Uniformly sample up to `max_samples` page indexes across the whole
+/// document, always covering the first and last page. Unlike
+/// `step_by(pages / N).take(N)` this never silently drops the tail or only one
+/// parity of pages when `pages` is not a multiple of `N`.
+pub(crate) fn sample_page_indices(pages: usize, max_samples: usize) -> Vec<usize> {
+    if pages == 0 || max_samples == 0 {
+        return Vec::new();
+    }
+    let samples = pages.min(max_samples);
+    if samples == 1 {
+        return vec![0];
+    }
+    let mut out = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let index = i * (pages - 1) / (samples - 1);
+        if out.last().copied() != Some(index) {
+            out.push(index);
+        }
+    }
+    out
 }
 
 /// Hard caps for one raster: RGBA memory and encoder dimensions must stay
@@ -1336,6 +1411,49 @@ pub(crate) mod tests {
         std::fs::write(&path, assemble(&objects)).unwrap();
         let doc = PdfDoc::open(&path).unwrap();
         assert!(doc.render_page_png(0, 6000).is_err());
+    }
+
+    #[test]
+    fn page_sampling_covers_first_and_last_without_dropping_the_tail() {
+        assert_eq!(sample_page_indices(0, 24), Vec::<usize>::new());
+        assert_eq!(sample_page_indices(1, 24), vec![0]);
+        assert_eq!(sample_page_indices(24, 24).len(), 24);
+        let tail = sample_page_indices(25, 24);
+        assert_eq!(tail.len(), 24);
+        assert_eq!(tail[0], 0);
+        assert_eq!(*tail.last().unwrap(), 24);
+        let half = sample_page_indices(48, 24);
+        assert_eq!(half.len(), 24);
+        assert_eq!(half[0], 0);
+        assert_eq!(*half.last().unwrap(), 47);
+        assert!(half.windows(2).all(|w| w[0] < w[1]), "{half:?}");
+    }
+
+    #[test]
+    fn duplicate_form_references_count_images_once() {
+        let dir = temp_dir("form-dedupe");
+        let path = dir.join("forms.pdf");
+        let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+             /Resources << /XObject << /Im1 5 0 R >> >> /Length 0 >>\nstream\n\nendstream";
+        let image = "<< /Type /XObject /Subtype /Image /Width 2 /Height 3 \
+             /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nabcd\nendstream";
+        let objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+             /Resources << /XObject << /F1 4 0 R /F2 4 0 R >> >> /Contents 6 0 R >>"
+                .to_string(),
+            form.to_string(),
+            image.to_string(),
+            "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        ];
+        std::fs::write(&path, assemble(&objects)).unwrap();
+        let doc = PdfDoc::open(&path).unwrap();
+        let stats = doc.page_content_stats(0).unwrap();
+        assert_eq!(stats.forms, 1, "same form referenced twice is walked once");
+        assert_eq!(stats.image_objects, 1, "duplicate image reference once");
+        assert_eq!(stats.image_bytes, 4);
+        assert_eq!(stats.image_sizes, vec![(2, 3)]);
     }
 
     #[test]

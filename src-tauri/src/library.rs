@@ -589,6 +589,51 @@ pub fn meta_path_for(dir: &Path, file_name: &str) -> crate::error::Result<PathBu
 /// forbidden characters (`<>:"/\|?*`) and control chars with spaces, trim
 /// trailing dots/spaces, cap the length, and never return empty.
 /// Full-width characters are kept intact (they are legal in file names).
+const MAX_STEM_UTF16: usize = 180;
+
+/// Windows device names are reserved even when followed by a dot/extension
+/// (`CON.epub`, `NUL.txt`, ...); a stem starting with one would make rename
+/// fail or touch a device.
+pub(crate) fn is_reserved_windows_name(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && matches!(base.as_bytes()[3], b'1'..=b'9'))
+}
+
+fn truncate_utf16(s: &str, max_units: usize) -> String {
+    let mut out = String::new();
+    let mut units = 0usize;
+    for ch in s.chars() {
+        let next = ch.len_utf16();
+        if units + next > max_units {
+            break;
+        }
+        out.push(ch);
+        units += next;
+    }
+    out
+}
+
+fn cap_file_stem(s: &str, max_units: usize) -> String {
+    let trimmed = truncate_utf16(s, max_units);
+    let trimmed = trimmed.trim_end_matches([' ', '.']);
+    if trimmed.is_empty() {
+        return "未命名".into();
+    }
+    if is_reserved_windows_name(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub fn clean_file_stem(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -601,13 +646,7 @@ pub fn clean_file_stem(input: &str) -> String {
     }
     let collapsed = clean_title(&out);
     let trimmed = collapsed.trim_end_matches([' ', '.']);
-    const MAX_STEM_CHARS: usize = 180;
-    let mut stem: String = trimmed.chars().take(MAX_STEM_CHARS).collect();
-    stem = stem.trim_end_matches([' ', '.']).to_string();
-    if stem.is_empty() {
-        stem = "未命名".into();
-    }
-    stem
+    cap_file_stem(trimmed, MAX_STEM_UTF16)
 }
 
 /// Pick a stem that does not collide with an existing library file **of the
@@ -641,7 +680,15 @@ pub fn unique_stem_ignoring(
     }
     let mut n = 2;
     loop {
-        let candidate = format!("{preferred} ({n})");
+        let suffix = format!(" ({n})");
+        let budget = MAX_STEM_UTF16.saturating_sub(suffix.len());
+        let base = truncate_utf16(preferred, budget);
+        let base = base.trim_end_matches([' ', '.']);
+        let base = if base.is_empty() { "未命名" } else { base };
+        let mut candidate = format!("{base}{suffix}");
+        if is_reserved_windows_name(&candidate) {
+            candidate = format!("_{candidate}");
+        }
         if !stem_taken(&taken, &candidate, extension) {
             return candidate;
         }
@@ -795,6 +842,9 @@ pub(crate) fn file_rev(path: &Path) -> String {
 /// Nanosecond-resolution stamp for the companion md. Unlike [`file_rev`] this
 /// value is never persisted or compared across versions — it only guards the
 /// process-lifetime metadata cache, so it can be as fine as the filesystem.
+/// On Windows the file index is part of the stamp too: an atomic rewrite
+/// replaces the file with a fresh temp file, and the NTFS index changes even
+/// when two writes land inside the same filesystem-clock tick.
 fn md_rev(path: &Path) -> String {
     let Ok(meta) = fs::metadata(path) else {
         return String::new();
@@ -805,7 +855,34 @@ fn md_rev(path: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{}-{}", meta.len(), mtime)
+    #[cfg(windows)]
+    {
+        let index = windows_file_index(path)
+            .map(|i| i.to_string())
+            .unwrap_or_default();
+        format!("{}-{}-{}", meta.len(), mtime, index)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("{}-{}", meta.len(), mtime)
+    }
+}
+
+/// NTFS file index, which changes for every atomic temp-file + rename
+/// replacement even if the filesystem clock tick did not advance.
+#[cfg(windows)]
+fn windows_file_index(path: &Path) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = fs::File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe {
+        GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info).ok()?;
+    }
+    Some(((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64)
 }
 
 /// Book file size in bytes, for display (shelf tooltip / 编辑元数据). A missing
@@ -994,9 +1071,18 @@ mod tests {
         // Empty input never yields an empty stem.
         assert_eq!(clean_file_stem("   "), "未命名");
         assert_eq!(clean_file_stem("///"), "未命名");
-        // Overlong stems are capped at 180 chars without panicking mid-char.
+        // Overlong stems are capped at 180 UTF-16 code units without panicking
+        // mid-char (180 CJK chars, 90 non-BMP emoji — never over NTFS 255).
         let long = "书".repeat(400);
         assert_eq!(clean_file_stem(&long).chars().count(), 180);
+        let emoji = "😀".repeat(200);
+        let capped = clean_file_stem(&emoji);
+        assert_eq!(capped.encode_utf16().count(), 180);
+        // Windows reserved device names cannot be used as file names.
+        assert_eq!(clean_file_stem("CON"), "_CON");
+        assert_eq!(clean_file_stem("con.epub"), "_con.epub");
+        assert_eq!(clean_file_stem("COM1"), "_COM1");
+        assert_eq!(clean_file_stem("COM10"), "COM10");
     }
 
     #[test]

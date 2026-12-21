@@ -295,16 +295,26 @@ fn write_highlight_entry(
             return write_notes_text(file_name, &updated);
         }
     }
-    let book = {
-        let books = state.books.lock()?;
-        books
-            .get(book_id)
-            .ok_or_else(|| "book not open".to_string())?
-            .clone()
+    let already_exists = notes::stored_highlights(&text)
+        .iter()
+        .any(|s| s.highlight.id == rec.id);
+    let section_title = if already_exists {
+        // Existing block: upsert replaces it in place; no need to resolve the
+        // old href against the current spine (a replaced edition may not have it).
+        String::new()
+    } else {
+        let book = {
+            let books = state.books.lock()?;
+            books
+                .get(book_id)
+                .ok_or_else(|| "book not open".to_string())?
+                .clone()
+        };
+        highlight_section_title(&book, &rec.href)?
     };
     let entry = notes::NoteEntry {
         highlight: rec.clone(),
-        section_title: highlight_section_title(&book, &rec.href)?,
+        section_title,
         note: note.unwrap_or_default().to_string(),
     };
     write_notes_text(file_name, &notes::upsert(&text, &entry))
@@ -314,7 +324,7 @@ fn write_highlight_entry(
 /// 读失败当成空文件，调用方会拿这个空串覆盖整份档案）。
 fn read_notes_text(file_name: &str) -> crate::error::Result<String> {
     let dir = portable::library_dir()?;
-    let path = notes::notes_path_for(&dir, file_name);
+    let path = notes::notes_path_for(&dir, file_name)?;
     match fs::read_to_string(&path) {
         Ok(text) => Ok(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -329,7 +339,7 @@ fn read_notes_text(file_name: &str) -> crate::error::Result<String> {
 /// 连元数据一起丢。正文写空只会留下元数据块（或一个空文件）。
 fn write_notes_text(file_name: &str, text: &str) -> crate::error::Result<()> {
     let dir = portable::library_dir()?;
-    let path = notes::notes_path_for(&dir, file_name);
+    let path = notes::notes_path_for(&dir, file_name)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -469,15 +479,23 @@ fn save_note(
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
     let _md = notes::lock_md_writes()?;
-    // 划线必须在当前书里；章归属需要打开的书（spine 标题）。
-    let rec = state
-        .annotations
-        .lock()?
-        .list(&file_name)?
-        .into_iter()
-        .find(|h| h.id == id)
-        .ok_or_else(|| "划线不存在".to_string())?;
-    write_highlight_entry(&state, &file_name, &book_id, &rec, Some(note.trim()))
+    // 划线必须在当前书里；章归属需要打开的书（spine 标题）。Numbered copies
+    // (`书名-2.epub`) share a book: write the note back into the md that
+    // actually contains the record instead of creating a duplicate in the
+    // primary md.
+    let (rec, target_file) = {
+        let store = state.annotations.lock()?;
+        let rec = store
+            .list(&file_name)?
+            .into_iter()
+            .find(|h| h.id == id)
+            .ok_or_else(|| "划线不存在".to_string())?;
+        let target = store
+            .locate_book(&file_name, &id)?
+            .unwrap_or_else(|| file_name.clone());
+        (rec, target)
+    };
+    write_highlight_entry(&state, &target_file, &book_id, &rec, Some(note.trim()))
 }
 
 /// 读出整本伴生 md 的用户笔记（id → 笔记），供悬停浮层与划线列表。
@@ -601,7 +619,7 @@ fn set_font_scale(
     Ok(settings.view())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn install_font(
     slot: String,
     path: String,
@@ -769,7 +787,7 @@ async fn import_books(paths: Vec<String>) -> crate::error::Result<ImportOutcome>
 /// A copy whose signals were never computed (imported but never opened) is
 /// analyzed right here rather than silently dropped: a comparison missing one
 /// of the books would be worse than a couple of seconds of waiting.
-#[tauri::command]
+#[tauri::command(async)]
 fn compare_books(
     file_names: Vec<String>,
     state: tauri::State<'_, AppState>,
@@ -843,7 +861,7 @@ fn compare_books(
 
 /// Open one book's editable metadata (the companion md) for the 编辑元数据
 /// panel. Reads the md per call — never part of the list hot path.
-#[tauri::command]
+#[tauri::command(async)]
 fn get_book_meta(
     file_name: String,
     state: tauri::State<'_, AppState>,
@@ -871,6 +889,8 @@ async fn reread_book_meta(
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<book_meta::BookMetaView> {
     let dir = portable::library_dir()?;
+    // Reuse the companion-path guard so IPC cannot point us outside the library.
+    let _ = library::meta_path_for(&dir, &file_name)?;
     let path = dir.join(&file_name);
     if !path.is_file() {
         return Err("书不在书库中".into());
@@ -1113,9 +1133,32 @@ fn disable_browser_accelerators(window: &tauri::WebviewWindow) {
     });
 }
 
+/// Show a native error box when startup fails before the main window exists
+/// (for example a read-only data directory next to the portable exe).
+#[cfg(windows)]
+fn show_startup_error(message: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let text: Vec<u16> = format!("{message}\0").encode_utf16().collect();
+    let title: Vec<u16> = "IcedReader\0".encode_utf16().collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_error(message: &str) {
+    eprintln!("{message}");
+}
+
 pub fn run() {
     portable::prepare_webview_env();
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             books: Mutex::new(HashMap::new()),
@@ -1202,8 +1245,15 @@ pub fn run() {
             clear_font
         ])
         .register_asynchronous_uri_scheme_protocol("icedreader", protocol::handle_async)
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+    if let Err(err) = result {
+        let message = format!(
+            "IcedReader 启动失败：{err}\n\n请确认程序所在目录可写（不要放在 Program Files 等只读目录）。"
+        );
+        eprintln!("{message}");
+        show_startup_error(&message);
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

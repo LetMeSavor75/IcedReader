@@ -941,7 +941,15 @@ pub fn analyze_book(
         if files.contains_key(&key) {
             continue;
         }
-        let raw = read_spine_html(book, &file)?;
+        let raw = match read_spine_html(book, &file) {
+            Ok(raw) => raw,
+            Err(err) => {
+                // One missing/corrupt spine document must not leave the whole
+                // book forever ungraded and re-analysed on every shelf visit.
+                eprintln!("分析跳过无法读取的章节（{file}）：{err}");
+                String::new()
+            }
+        };
         let scan = scan_html(&raw);
         mojibake += scan.mojibake;
         br_count += scan.br;
@@ -1095,14 +1103,21 @@ pub fn analyze_pdf(path: &std::path::Path, rev: &str) -> crate::error::Result<Bo
     let info = doc.info();
     // Same file re-downloaded ⇒ same page count, title, outline labels and
     // producer. Deliberately coarse: the shelf only *hints* at duplicates.
+    // Without any of title/outline/producer two unrelated page-count-equal
+    // PDFs would collide on a non-empty hash, so leave the fingerprint empty
+    // (the shelf never groups empty fingerprints).
     let outline_labels = flatten_toc_labels(&doc.outline());
-    let fingerprint = sha16(&format!(
-        "pdf|{}|{}|{}|{}",
-        quality.pages,
-        info.title.as_deref().unwrap_or(""),
-        outline_labels.join("/"),
-        info.producer.as_deref().unwrap_or("")
-    ));
+    let title = info.title.as_deref().unwrap_or("").trim();
+    let producer = info.producer.as_deref().unwrap_or("").trim();
+    let outline_key = outline_labels.join("/");
+    let fingerprint = if title.is_empty() && outline_key.is_empty() && producer.is_empty() {
+        String::new()
+    } else {
+        sha16(&format!(
+            "pdf|{}|{}|{}|{}",
+            quality.pages, title, outline_key, producer
+        ))
+    };
     Ok(BookSignals {
         rev: rev.to_string(),
         chars: 0,
@@ -1322,7 +1337,7 @@ pub fn grade_with_id(s: &BookSignals, id_quality: IdQuality) -> Grade {
     // (`docs/ideas/book-compare.md` F5). Cache kind < 3 has no reference
     // breakdown, so those entries keep the old manifest-wide number until the
     // book is next opened and re-analyzed; no shelf badge moves on upgrade.
-    let has_reference_data = s.analysis_kind >= REFERENCED_IMAGE_KIND;
+    let has_reference_data = s.analysis_kind >= REFERENCED_IMAGE_KIND && !s.img_refs_truncated;
     let (plate_files, plate_substantial) = plate_counts(s);
     if plate_files > 0 {
         if s.img_truncated {
@@ -1411,7 +1426,7 @@ pub fn grade_with_id(s: &BookSignals, id_quality: IdQuality) -> Grade {
 /// breakdown and report the manifest-wide numbers they were graded on. Both
 /// [`grade`] and the 同书对照 panel read this, so the two can never disagree.
 pub fn plate_counts(s: &BookSignals) -> (u64, u64) {
-    if s.analysis_kind >= REFERENCED_IMAGE_KIND {
+    if s.analysis_kind >= REFERENCED_IMAGE_KIND && !s.img_refs_truncated {
         (s.img_referenced, s.img_referenced_substantial)
     } else {
         (s.img_files, s.img_substantial)
@@ -1426,9 +1441,13 @@ pub fn plate_counts(s: &BookSignals) -> (u64, u64) {
 /// chapter list — can never be mixed into the 全书% / 划线 pos of the current
 /// one; empty makes the front end poll instead.
 pub fn weights_for_current_spine(s: Option<&BookSignals>, rev: &str) -> Vec<u64> {
-    s.filter(|s| s.rev == rev && s.chapter_chars_kind == CHAPTER_CHARS_PER_SPINE)
-        .map(|s| s.chapter_chars.clone())
-        .unwrap_or_default()
+    s.filter(|s| {
+        s.rev == rev
+            && s.analysis_kind == ANALYSIS_KIND
+            && s.chapter_chars_kind == CHAPTER_CHARS_PER_SPINE
+    })
+    .map(|s| s.chapter_chars.clone())
+    .unwrap_or_default()
 }
 
 /// Whether this cached entry must be analysed again: nothing cached yet, a
@@ -2319,6 +2338,12 @@ mod tests {
         // Written before the slice list changed (older chapter list).
         s.chapter_chars_kind = CHAPTER_CHARS_PER_SPINE - 1;
         assert!(weights_for_current_spine(Some(&s), "r").is_empty());
+
+        // Written by an older analysis generation, even if the slice-list kind
+        // happens to match: the chapter list may differ, wait for re-analysis.
+        let mut old_analysis = sig(IdQuality::None, false, 0, 0, false);
+        old_analysis.analysis_kind = ANALYSIS_KIND - 1;
+        assert!(weights_for_current_spine(Some(&old_analysis), "r").is_empty());
 
         // A new import whose analysis is still running has no entry at all.
         assert!(weights_for_current_spine(None, "r").is_empty());

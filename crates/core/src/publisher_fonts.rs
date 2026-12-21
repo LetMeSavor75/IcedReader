@@ -71,6 +71,67 @@ struct CollectCtx {
     truncated: bool,
 }
 
+/// Replace HTML comments and `<script>...</script>` bodies with spaces while
+/// keeping byte length and offsets unchanged, so the scanners don't see
+/// commented-out `<link>`/`<style>` tags or CSS-looking script strings.
+fn mask_html_for_scan(html: &str) -> String {
+    fn fill(bytes: &mut [u8], start: usize, end: usize) {
+        for b in &mut bytes[start..end] {
+            *b = b' ';
+        }
+    }
+    fn find_bytes(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+        hay.get(from..)?
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+            .map(|p| from + p)
+    }
+    let bytes = html.as_bytes();
+    let mut masked = bytes.to_vec();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"<!--") {
+            let end = find_bytes(bytes, b"-->", i + 4)
+                .map(|p| p + 3)
+                .unwrap_or(bytes.len());
+            fill(&mut masked, i, end);
+            i = end;
+            continue;
+        }
+        if i + 7 <= bytes.len() && bytes[i..i + 7].eq_ignore_ascii_case(b"<script") {
+            let after = i + 7;
+            let boundary = bytes.get(after).copied();
+            if matches!(
+                boundary,
+                None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            ) {
+                let tag_end = bytes[i..].iter().position(|&b| b == b'>').map(|p| i + p);
+                match tag_end {
+                    None => {
+                        fill(&mut masked, i, bytes.len());
+                        break;
+                    }
+                    Some(gt) if gt > i && bytes[gt - 1] == b'/' => {
+                        fill(&mut masked, i, gt + 1);
+                        i = gt + 1;
+                        continue;
+                    }
+                    Some(gt) => {
+                        let end = find_bytes(bytes, b"</script>", gt + 1)
+                            .map(|p| p + "</script>".len())
+                            .unwrap_or(bytes.len());
+                        fill(&mut masked, i, end);
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    String::from_utf8(masked).unwrap_or_else(|_| html.to_string())
+}
+
 fn collect_html(
     html: &str,
     resource_base: &str,
@@ -78,6 +139,8 @@ fn collect_html(
     load: &mut impl FnMut(&str) -> Option<String>,
     ctx: &mut CollectCtx,
 ) {
+    let masked = mask_html_for_scan(html);
+    let html = masked.as_str();
     let lower = html.to_ascii_lowercase();
     collect_pi_stylesheets(html, &lower, resource_base, chapter_key, load, ctx);
     collect_link_stylesheets(html, &lower, resource_base, chapter_key, load, ctx);
@@ -299,6 +362,10 @@ fn ingest_css(
     depth: usize,
     media: &str,
 ) {
+    if depth > MAX_IMPORT_DEPTH {
+        ctx.truncated = true;
+        return;
+    }
     let stripped = strip_css_comments(css);
     walk_stylesheet(&stripped, &mut |kind| match kind {
         Statement::Rule { selector, body } => {
@@ -333,7 +400,7 @@ fn ingest_css(
                     } else {
                         format!("{media} · {label}")
                     };
-                    ingest_css(block, source, file_href, load, ctx, depth, &nested);
+                    ingest_css(block, source, file_href, load, ctx, depth + 1, &nested);
                 }
             }
         }
@@ -1173,6 +1240,52 @@ body { font-family:"cnepub", serif; }"#,
                 .any(|d| d.selector == "body" && d.value.contains("cnepub")),
             "{:?}",
             r.declarations
+        );
+    }
+
+    #[test]
+    fn ignores_commented_out_links_styles_and_scripts() {
+        let html = r#"<html><head>
+            <!-- <link rel="stylesheet" href="old.css"/> -->
+            <!-- <style>p { font-family: ghost; }</style> -->
+            <script>var s = '<style>.x { font-family: scripted; }</style>';</script>
+            <style>p { font-family: real; }</style>
+        </head></html>"#;
+        let r = report(
+            html,
+            &[(
+                "old.css",
+                "p { font-family: old; } @font-face { font-family: OldFace; }",
+            )],
+        );
+        assert!(
+            r.declarations
+                .iter()
+                .all(|d| !matches!(d.value.as_str(), "ghost" | "scripted" | "old")),
+            "{:?}",
+            r.declarations
+        );
+        assert!(!r.faces.iter().any(|f| f == "OldFace"), "{:?}", r.faces);
+        assert!(
+            r.declarations.iter().any(|d| d.value == "real"),
+            "{:?}",
+            r.declarations
+        );
+    }
+
+    #[test]
+    fn deeply_nested_at_rules_truncate_instead_of_overflowing_the_stack() {
+        let deep = format!(
+            "{}p {{ font-family: deep; }}{}",
+            "@media all {".repeat(80),
+            "}".repeat(80)
+        );
+        let html = format!("<html><head><style>{deep}</style></head></html>");
+        let r = report(&html, &[]);
+        assert!(r.truncated, "depth cap must mark the report truncated");
+        assert!(
+            r.declarations.iter().all(|d| d.value != "deep"),
+            "declarations beyond the cap are not collected"
         );
     }
 

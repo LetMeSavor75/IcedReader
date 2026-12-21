@@ -40,7 +40,7 @@ import {
 import { COVER_FIT_STYLE_ID, ensureCoverFit } from "./coverFit";
 import { ensureWordNoteStyle } from "./wordNotes";
 import type { HighlightRecord } from "./types";
-import { normHref } from "./types";
+import { decodeUriPart, normHref } from "./types";
 
 /** Session-level memory of the last colour used for a new highlight. */
 let lastChosenColor = HIGHLIGHT_DEFAULT_COLOR;
@@ -572,7 +572,12 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
   const jumpToFragment = (doc: Document, frag: string) => {
     const st = layout.current;
     if (!frag || !st.metrics) return;
-    const el = doc.getElementById(frag);
+    // IDs may be raw CJK while TOC/link fragments are percent-encoded (or the
+    // other way around): try both forms before giving up.
+    const decoded = decodeUriPart(frag);
+    const el =
+      doc.getElementById(frag) ??
+      (decoded !== frag ? doc.getElementById(decoded) : null);
     if (!el) return;
     const rootRect = doc.documentElement.getBoundingClientRect();
     const rects = el.getClientRects();
@@ -604,7 +609,10 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
     }
     let url: URL;
     try {
-      url = new URL(rawHref, doc.location.href);
+      // srcDoc's location is about:srcdoc, which cannot resolve relative URLs;
+      // resolve against the chapter's own synthetic book path instead.
+      const base = `http://icedreader.localhost/${chapterHref.replace(/^\/+/, "")}`;
+      url = new URL(rawHref, base);
     } catch {
       return;
     }

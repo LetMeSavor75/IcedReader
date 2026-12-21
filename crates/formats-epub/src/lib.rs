@@ -242,17 +242,20 @@ impl EpubBook {
             return Vec::new();
         };
         let mut out = Vec::new();
-        self.collect_toc_spine(root, &mut out);
+        let mut seen = HashSet::new();
+        self.collect_toc_spine(root, &mut out, &mut seen);
         out
     }
 
-    fn collect_toc_spine(&self, entry: EpubTocEntry<'_>, out: &mut Vec<SpineItem>) {
+    fn collect_toc_spine(
+        &self,
+        entry: EpubTocEntry<'_>,
+        out: &mut Vec<SpineItem>,
+        seen: &mut HashSet<String>,
+    ) {
         if let Some(href) = entry.href() {
             let href_s = href.as_str();
-            if !href_s.is_empty()
-                && href_s != "/"
-                && out.last().map(|prev| prev.href.as_str()) != Some(href_s)
-            {
+            if !href_s.is_empty() && href_s != "/" && seen.insert(href_s.to_string()) {
                 let label = entry.label().trim();
                 out.push(SpineItem {
                     id: format!("toc-{}", out.len()),
@@ -267,7 +270,7 @@ impl EpubBook {
             }
         }
         for child in entry.iter() {
-            self.collect_toc_spine(child, out);
+            self.collect_toc_spine(child, out, seen);
         }
     }
 
@@ -430,35 +433,41 @@ impl Book for EpubBook {
             .as_ref()
             .filter(|n| href_file_key(&n.href) == href_file_key(file))
             .and_then(|n| split_href(&n.href).1.map(str::to_string));
-        let html = self.read_chapter_document(file, resource_base)?;
-        let doc_base = chapter_doc_base(resource_base, file);
-        let html = expand_word_notes(&html, &doc_base);
-        let mut html = slice_chapter(&html, fragment, until.as_deref());
-        // A cover page is a TOC entry too, but the unreferenced pages after it
-        // (title, copyright, preface) are not that chapter's body — appending
-        // them would break the full-page cover layout. Only documents that
-        // actually contain body markup get their continuation files merged.
         // If the next spine unit is another anchor in this same file, the
         // documents after the file belong to the later unit, not to this one.
         let next_in_same_file = next
             .as_ref()
             .is_some_and(|n| href_file_key(&n.href) == href_file_key(file));
-        if !has_body_markup(&html) || next_in_same_file {
-            return Ok(html);
+        let mut html = self.read_chapter_document(file, resource_base)?;
+        if !next_in_same_file {
+            // A cover page is a TOC entry too, but the unreferenced pages after
+            // it (title, copyright, preface) are not that chapter's body —
+            // appending them would break the full-page cover layout. Only
+            // documents that actually contain body markup get their
+            // continuation files merged.
+            let probe = slice_chapter(&html, fragment, until.as_deref());
+            if has_body_markup(&probe) {
+                for extra in self.continuation_documents(file) {
+                    let extra_html = self.read_chapter_document(&extra, resource_base)?;
+                    html = append_document_html(&html, &extra_html);
+                }
+            }
         }
-        for extra in self.continuation_documents(file) {
-            let extra_html = self.read_chapter_document(&extra, resource_base)?;
-            let extra_base = chapter_doc_base(resource_base, &extra);
-            let extra_html = expand_word_notes(&extra_html, &extra_base);
-            html = append_document_html(&html, &extra_html);
-        }
-        Ok(html)
+        // Expand word notes once over the merged chapter with the chapter's
+        // own doc_base: counters and generated ids stay unique across
+        // continuation documents, and links point back into the chapter file.
+        let doc_base = chapter_doc_base(resource_base, file);
+        let html = expand_word_notes(&html, &doc_base);
+        Ok(slice_chapter(&html, fragment, until.as_deref()))
     }
 
     fn resource(&self, href: &str) -> Result<Resource, CoreError> {
+        // Browser requests may carry a query/fragment (`cover.jpg?v=1#x`);
+        // they are not part of the archive key.
+        let path = href.split(['#', '?']).next().unwrap_or(href);
         let data = self
             .inner
-            .read_resource_bytes(href)
+            .read_resource_bytes(path)
             .map_err(|e| CoreError::ResourceNotFound(format!("{href}: {e}")))?;
         Ok(Resource {
             media_type: self.lookup_media_type(href),
@@ -484,18 +493,23 @@ fn chapter_doc_base(resource_base: &str, file: &str) -> String {
 /// they must not swallow the unlisted front matter that follows them.
 fn has_body_markup(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
-    [
-        "<p",
-        "<h1",
-        "<h2",
-        "<h3",
-        "<h4",
-        "<h5",
-        "<h6",
-        "<blockquote",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
+    let bytes = lower.as_bytes();
+    for tag in ["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"] {
+        let needle = format!("<{tag}");
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(&needle) {
+            let after = from + rel + needle.len();
+            let next = bytes.get(after).copied();
+            if matches!(
+                next,
+                None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            ) {
+                return true;
+            }
+            from += rel + 1;
+        }
+    }
+    false
 }
 
 fn hrefs_match(a: &str, b: &str) -> bool {
@@ -999,10 +1013,13 @@ mod tests {
                 r#"<div style="text-align:center;"><img src="image/cover.jpg" alt=""/></div>"#,
             ),
             ("front.xhtml", r#"<p>不跟封面合并的前页</p>"#),
-            ("c1.xhtml", r#"<h1 id="start">第一章</h1><p>开头一</p>"#),
+            (
+                "c1.xhtml",
+                r#"<h1 id="start">第一章</h1><p>开头一<span data-wr-footernote="注一"></span></p>"#,
+            ),
             (
                 "c1-b.xhtml",
-                r#"<div class="chapter-body"><p>正文一</p><img src="image/one.jpg" alt=""/></div>"#,
+                r#"<div class="chapter-body"><p>正文一<span data-wr-footernote="注二"></span></p><img src="image/one.jpg" alt=""/></div>"#,
             ),
             ("c2.xhtml", r#"<h1 id="start">第二章</h1><p>开头二</p>"#),
             (
@@ -1065,6 +1082,18 @@ mod tests {
         assert!(
             first.contains(".body-only"),
             "styles from the body document should be merged: {first}"
+        );
+        // Word notes from both the chapter and its continuation document share
+        // one unique id sequence and back-link to the merged chapter file.
+        assert_eq!(first.matches("id=\"wr-note-1\"").count(), 1, "{first}");
+        assert_eq!(first.matches("id=\"wr-note-2\"").count(), 1, "{first}");
+        assert!(
+            first.contains("EPUB/c1.xhtml#wr-note-1") && first.contains("EPUB/c1.xhtml#wr-note-2"),
+            "generated note links must target the merged chapter file: {first}"
+        );
+        assert!(
+            !first.contains("c1-b.xhtml"),
+            "generated links must not point at the continuation document: {first}"
         );
 
         let second = book
@@ -1192,6 +1221,15 @@ mod tests {
             .chapter_html(&spine[0].href, "http://icedreader.localhost/book/t/")
             .expect("cover page");
         assert!(html.contains("id=\"cover\""), "{html}");
+    }
+
+    #[test]
+    fn has_body_markup_ignores_svg_path_and_lookalike_tags() {
+        let cover = r#"<svg><path d="M0 0 L10 10"/><picture><source/></picture></svg>"#;
+        assert!(!has_body_markup(cover));
+        assert!(has_body_markup("<p>正文</p>"));
+        assert!(has_body_markup("<h1 id=\"start\">标题</h1>"));
+        assert!(has_body_markup("<blockquote>x</blockquote>"));
     }
 
     #[test]

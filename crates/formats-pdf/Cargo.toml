@@ -4,13 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "PDF adapter for iced-reader-core (spike: raster + font audit)"
+description = "PDF adapter for iced-reader-core (raster + structure + quality signals)"
 
-# Spike stage: no `Book`/`BookOpener` implementation yet (see docs/ideas/pdf.md).
-# The point of this crate right now is to answer three questions on real files:
-#   1. does hayro compile on MSVC and render (quality),
-#   2. how many fonts are embedded vs. relied upon from the system (R1),
-#   3. how long a page takes (R3).
+# Rasterises pages with hayro (MSVC-friendly, no external DLLs) and reads
+# structure (page count, Info, outline) with lopdf. Also owns the font audit,
+# quality census and render-time example harness.
 [dependencies]
 iced-reader-core = { path = "../core" }
 # `embed-fonts` supplies substitutes for the 14 PDF standard fonts that are

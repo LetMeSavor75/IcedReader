@@ -49,6 +49,14 @@ function progressLabel(entry: LibraryEntry): string {
     entry.fraction != null
       ? ` · ${Math.round(Math.min(1, Math.max(0, entry.fraction)) * 100)}%`
       : "";
+  if (isPdfEntry(entry)) {
+    if (entry.chapterIndex != null && entry.chapterCount != null) {
+      const n = entry.chapterIndex + 1;
+      return `第 ${n}/${entry.chapterCount} 页`;
+    }
+    if (entry.updatedAt != null || entry.fraction != null) return "阅读中";
+    return entry.chapterCount ? `共 ${entry.chapterCount} 页 · 未读` : "未读";
+  }
   if (entry.chapterIndex != null && entry.chapterCount != null) {
     const n = entry.chapterIndex + 1;
     const title = entry.chapterTitle ? ` · ${entry.chapterTitle}` : "";
@@ -99,7 +107,7 @@ function coverUrl(
  *  seconds). Recognise it by its size and retry a couple of times while the
  *  background render finishes, instead of showing a blank cover forever. */
 const PLACEHOLDER_MAX_PX = 2;
-const COVER_RETRIES = 3;
+const COVER_RETRIES = 6;
 const COVER_RETRY_MS = 700;
 
 function Cover({ entry, origin }: { entry: LibraryEntry; origin: string }) {
@@ -127,7 +135,13 @@ function Cover({ entry, origin }: { entry: LibraryEntry; origin: string }) {
       onError={() => setBroken(true)}
       onLoad={(event) => {
         const img = event.currentTarget;
-        if (img.naturalWidth > PLACEHOLDER_MAX_PX || retry >= COVER_RETRIES) return;
+        if (img.naturalWidth > PLACEHOLDER_MAX_PX) return;
+        if (retry >= COVER_RETRIES) {
+          // Background cover render still not ready after all retries: show
+          // the title-initial fallback instead of an almost invisible 2×2 img.
+          setBroken(true);
+          return;
+        }
         if (timer.current !== null) window.clearTimeout(timer.current);
         timer.current = window.setTimeout(
           () => setRetry((n) => n + 1),
