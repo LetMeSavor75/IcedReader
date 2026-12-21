@@ -334,9 +334,12 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), crate::CoreError> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| crate::CoreError::msg(e.to_string()))?;
     }
-    let tmp = path.with_extension("md.tmp");
+    let tmp = crate::book_meta::temp_sibling_path(path);
     fs::write(&tmp, text).map_err(|e| crate::CoreError::msg(e.to_string()))?;
-    fs::rename(&tmp, path).map_err(|e| crate::CoreError::msg(e.to_string()))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(crate::CoreError::msg(err.to_string()));
+    }
     Ok(())
 }
 

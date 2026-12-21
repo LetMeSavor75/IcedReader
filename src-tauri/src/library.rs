@@ -671,10 +671,9 @@ pub fn epub_stem(file_name: &str) -> &str {
 /// The md is **renamed, not recreated**: it now holds the highlight archive and
 /// the user's own prose beside the metadata block, so letting the caller write a
 /// fresh one would throw that text away. The caller only rewrites the metadata
-/// block inside it afterwards. A rename that fails after the book file moved
-/// leaves a half-renamed state (book under the new name, old md still on disk) —
-/// extremely unlikely, reported as an error so the shelf reload reflects
-/// reality.
+/// block inside it afterwards. If the md rename fails the book rename is rolled
+/// back and the error is returned, so the old md is never stranded beside a new
+/// empty one.
 pub fn rename_book_files(
     dir: &Path,
     old_file_name: &str,
@@ -702,15 +701,29 @@ pub fn rename_book_files(
     if book_new.is_file() {
         return Err(format!("同名文件已存在：{new_name}").into());
     }
+    let md_old = meta_path_for(dir, old_file_name)?;
+    let md_new = meta_path_for(dir, &new_name)?;
     fs::rename(&book_old, &book_new)?;
     // The companion md travels with the book, renamed rather than dropped: it
     // now holds the highlight archive and the user's own notes, so re-creating
-    // it from the metadata alone would throw that text away. Best-effort — the
-    // caller writes the metadata block right after this returns.
-    let md_old = meta_path_for(dir, old_file_name)?;
+    // it from the metadata alone would throw that text away.
     if md_old.is_file() {
-        if let Ok(md_new) = meta_path_for(dir, &new_name) {
-            let _ = fs::rename(&md_old, &md_new);
+        if let Err(err) = fs::rename(&md_old, &md_new) {
+            // Roll the book rename back so book and notes stay paired under the
+            // old name; surface the failure instead of letting the caller write
+            // a fresh metadata-only md at the new path.
+            let rolled_back = fs::rename(&book_new, &book_old).is_ok();
+            let hint = if rolled_back {
+                "已回滚书文件改名"
+            } else {
+                "书文件回滚失败，请检查书库目录"
+            };
+            return Err(format!(
+                "改名失败：伴生 md 无法移动（{} → {}）：{err}；{hint}",
+                md_old.display(),
+                md_new.display()
+            )
+            .into());
         }
     }
     Ok(new_name)
@@ -737,8 +750,17 @@ pub fn delete_book_from(dir: &Path, file_name: &str) -> crate::error::Result<Pat
     }
     recycle::send(&path)?;
     // The companion md goes to the bin with the book; it holds the metadata,
-    // the highlights and the user's notes, so it must not be left behind.
-    let _ = recycle::send(&meta_path_for(dir, file_name)?);
+    // the highlights and the user's notes, so it must not be left behind. A
+    // failure here is reported rather than swallowed: leaving the md behind
+    // would attach the old notes to a later same-named import.
+    let md_path = meta_path_for(dir, file_name)?;
+    if let Err(err) = recycle::send(&md_path) {
+        return Err(format!(
+            "书已移入回收站，但伴生 md 未能移入回收站（{}）：{err}",
+            md_path.display()
+        )
+        .into());
+    }
     Ok(path)
 }
 
@@ -1458,6 +1480,28 @@ mod tests {
         // Refuses an occupied target.
         fs::write(root.join("占位.epub"), b"z").unwrap();
         assert!(rename_book_files(&root, "新名 - 作者.epub", "占位").is_err());
+    }
+
+    #[test]
+    fn rename_rolls_back_when_the_companion_md_cannot_move() {
+        let root = std::env::temp_dir().join("icedreader-library-rename-md-fail");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("旧名.epub"), b"book-bytes").unwrap();
+        fs::write(root.join("旧名.epub.md"), b"my notes").unwrap();
+        // Occupy the destination md path with a directory so the md rename
+        // fails after the book itself has already moved.
+        fs::create_dir_all(root.join("新名.epub.md")).unwrap();
+
+        let err = rename_book_files(&root, "旧名.epub", "新名").unwrap_err();
+        assert!(err.to_string().contains("伴生 md"), "{err}");
+        assert!(root.join("旧名.epub").is_file(), "book rename rolled back");
+        assert_eq!(
+            fs::read(root.join("旧名.epub.md")).unwrap(),
+            b"my notes",
+            "notes stay beside the book under the old name"
+        );
+        assert!(!root.join("新名.epub").exists());
     }
 
     #[test]

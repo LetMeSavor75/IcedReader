@@ -7,11 +7,26 @@
 
 pub use iced_reader_core::notes::{notes_of, split_excerpt, update_pos, upsert, NoteEntry};
 
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
 use iced_reader_core::{read_meta_file, write_meta_file};
 
 /// 书伴生 md 的路径（`示例书.epub` → `<library>/示例书.epub.md`）。
 pub fn notes_path_for(dir: &std::path::Path, file_name: &str) -> std::path::PathBuf {
     dir.join(format!("{file_name}.md"))
+}
+
+/// Serialises every read-modify-write of companion md files. Highlights,
+/// note edits, metadata saves and the first-import identity stamp all touch the
+/// same file; the async Tauri commands (`open_book`, `set_book_meta`) run on
+/// the runtime threads while sync commands run on the main thread, so a lock
+/// inside one command family is not enough. Callers hold this guard across the
+/// whole trip from reading the md to renaming its temp file into place.
+pub fn lock_md_writes() -> crate::error::Result<MutexGuard<'static, ()>> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|err| crate::error::Error::msg(format!("伴生 md 写锁异常：{err}")))
 }
 
 /// 落档：给一本书的伴生 md 写上「首次进入书架时的库内文件名」与「当时那个文件的
@@ -22,8 +37,9 @@ pub fn notes_path_for(dir: &std::path::Path, file_name: &str) -> std::path::Path
 /// 幂等：两个字段都在就直接返回（连文件都不重算 MD5）。写入只动元数据块 ——
 /// `write_meta_file` 走 `split_meta` / `join_meta`，划线块与你写的笔记逐字保留。
 ///
-/// 调用点（都在与其它 md 写入同一串行的命令路径里，不新增并发写者）：
-/// 导入到书库 / 打开一本书、以及首次保存元数据（用**改名之前**的文件名）。
+/// 调用点：导入到书库 / 打开一本书、以及首次保存元数据（用**改名之前**的
+/// 文件名）。调用方必须持有 [`lock_md_writes`] 的锁（`set_book_meta` 本身已
+/// 持有；`open_book` 的落档单独加锁），保证读-改-写不与划线/备注写入交错。
 /// 返回是否真的写了。
 pub fn stamp_import_identity(
     book_path: &std::path::Path,

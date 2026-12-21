@@ -1542,6 +1542,43 @@ pub fn read_from(path: &Path) -> HashMap<String, BookSignals> {
     }
 }
 
+/// Read the map for a read-modify-write. A missing file is a fresh map; a
+/// corrupt file is copied to `<name>.corrupt` before being replaced; an
+/// unreadable file (locked / permission) skips the write entirely instead of
+/// being overwritten with a near-empty map that drops every other book's
+/// signals.
+fn load_for_update(path: &Path) -> Option<HashMap<String, BookSignals>> {
+    match fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<HashMap<String, BookSignals>>(&bytes) {
+            Ok(all) => Some(all),
+            Err(err) => {
+                let backup = path.with_extension("json.corrupt");
+                match fs::copy(path, &backup) {
+                    Ok(_) => {
+                        eprintln!("信号缓存损坏（{err}），已备份到 {}", backup.display());
+                        Some(HashMap::new())
+                    }
+                    Err(copy_err) => {
+                        eprintln!(
+                            "信号缓存损坏（{err}），且备份到 {} 失败（{copy_err}），跳过本次写入",
+                            backup.display()
+                        );
+                        None
+                    }
+                }
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(HashMap::new()),
+        Err(err) => {
+            eprintln!(
+                "读取信号缓存 {} 失败（{err}），跳过本次写入",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 pub fn write_one(file_name: &str, signals: &BookSignals) {
     let Ok(path) = portable::signals_file() else {
         return;
@@ -1571,7 +1608,9 @@ fn write_one_at(
     if !book_in_library(library_dir, file_name) {
         return;
     }
-    let mut all = read_from(signals_path);
+    let Some(mut all) = load_for_update(signals_path) else {
+        return;
+    };
     all.insert(file_name.to_string(), signals.clone());
     if persist(signals_path, &all) {
         remember(signals_path, Arc::new(all));
@@ -1639,7 +1678,9 @@ pub fn remove_from(path: &std::path::Path, file_name: &str) {
     let _guard = signals_write_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut all = read_from(path);
+    let Some(mut all) = load_for_update(path) else {
+        return;
+    };
     if all.remove(file_name).is_some() && persist(path, &all) {
         remember(path, Arc::new(all));
     }
@@ -1658,7 +1699,9 @@ pub fn rename_key(old_file_name: &str, new_file_name: &str) {
     let Ok(path) = portable::signals_file() else {
         return;
     };
-    let mut all = read_from(&path);
+    let Some(mut all) = load_for_update(&path) else {
+        return;
+    };
     let Some(signals) = all.remove(old_file_name) else {
         return;
     };
@@ -1936,6 +1979,25 @@ mod tests {
         persist(&file, &all);
         let back = read_from(&file);
         assert_eq!(back.get("a.epub").unwrap().fingerprint, "f");
+    }
+
+    #[test]
+    fn corrupt_signals_file_is_backed_up_before_being_replaced() {
+        let dir = std::env::temp_dir().join("icedreader-signals-corrupt");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("book-signals.json");
+        std::fs::write(&path, b"{ broken json").unwrap();
+        std::fs::write(dir.join("a.epub"), b"a").unwrap();
+
+        let sig = sig(IdQuality::None, false, 0, 0, false);
+        write_one_at(&path, Some(&dir), "a.epub", &sig);
+        assert!(read_from(&path).contains_key("a.epub"));
+        assert_eq!(
+            std::fs::read(dir.join("book-signals.json.corrupt")).unwrap(),
+            b"{ broken json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

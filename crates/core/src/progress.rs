@@ -34,11 +34,25 @@ pub struct ProgressRecord {
 pub struct ProgressStore {
     path: Option<PathBuf>,
     entries: HashMap<String, ProgressRecord>,
+    /// Set when the backing file exists but could not be read. Reads see an
+    /// empty map, while writes fail loudly instead of pretending progress was
+    /// saved (and never overwrite the unreadable file).
+    read_error: Option<String>,
 }
 
 impl ProgressStore {
     pub fn in_memory() -> Self {
         Self::default()
+    }
+
+    /// A store whose backing file could not be read at startup. Writes return
+    /// an error until the file is repaired/removed and the app restarted.
+    pub fn unavailable(path: PathBuf, err: impl Into<String>) -> Self {
+        Self {
+            path: Some(path),
+            entries: HashMap::new(),
+            read_error: Some(err.into()),
+        }
     }
 
     /// Clone records without the file path (callers drop the store lock, then
@@ -47,20 +61,43 @@ impl ProgressStore {
         Self {
             path: None,
             entries: self.entries.clone(),
+            read_error: None,
         }
     }
 
     pub fn open(path: PathBuf) -> Result<Self, CoreError> {
-        let entries = if path.exists() {
-            let bytes = fs::read(&path).map_err(|e| CoreError::msg(e.to_string()))?;
-            serde_json::from_slice(&bytes).unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        let mut entries = HashMap::new();
+        if path.exists() {
+            let bytes = fs::read(&path).map_err(|e| {
+                CoreError::msg(format!("读取进度文件 {} 失败：{e}", path.display()))
+            })?;
+            match serde_json::from_slice::<HashMap<String, ProgressRecord>>(&bytes) {
+                Ok(parsed) => entries = parsed,
+                Err(err) => {
+                    // Corrupt JSON: keep a copy of the exact bytes before the
+                    // first later save replaces the file with a valid one.
+                    let backup = path.with_extension("json.corrupt");
+                    fs::copy(&path, &backup).map_err(|e| {
+                        CoreError::msg(format!(
+                            "进度文件损坏（{err}），且备份到 {} 失败：{e}",
+                            backup.display()
+                        ))
+                    })?;
+                }
+            }
+        }
         Ok(Self {
             path: Some(path),
             entries,
+            read_error: None,
         })
+    }
+
+    fn ensure_writable(&self) -> Result<(), CoreError> {
+        if let Some(err) = &self.read_error {
+            return Err(CoreError::msg(format!("阅读进度存储不可用：{err}")));
+        }
+        Ok(())
     }
 
     pub fn get(&self, key: &str) -> Option<&ProgressRecord> {
@@ -81,6 +118,7 @@ impl ProgressStore {
     }
 
     pub fn set(&mut self, key: String, locator: Locator) -> Result<(), CoreError> {
+        self.ensure_writable()?;
         let fraction = locator.fraction.clamp(0.0, 1.0);
         // Writing through one alias writes the book: drop any other alias
         // records so `get` never returns a stale twin and the JSON does not
@@ -111,6 +149,7 @@ impl ProgressStore {
     /// that [`same_book`] treats as the same book. Returns whether anything was
     /// removed.
     pub fn remove(&mut self, key: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         if !self.entries.keys().any(|k| same_book(k, key)) {
             return Ok(false);
         }
@@ -125,6 +164,7 @@ impl ProgressStore {
     /// (numbered copies share a stem) are merged into `new` keeping the newest
     /// position, mirroring what [`Self::set`] does for alias writes.
     pub fn rename_key(&mut self, old: &str, new: &str) -> Result<(), CoreError> {
+        self.ensure_writable()?;
         if old == new {
             return Ok(());
         }
@@ -157,6 +197,7 @@ impl ProgressStore {
     }
 
     fn persist(&self) -> Result<(), CoreError> {
+        self.ensure_writable()?;
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -277,6 +318,51 @@ mod tests {
         let rec = reloaded.get("id:urn:uuid:test").unwrap();
         assert_eq!(rec.locator.href, "/EPUB/ch2.xhtml");
         assert!((rec.locator.fraction - 0.37).abs() < 1e-9);
+    }
+
+    #[test]
+    fn corrupt_progress_file_is_backed_up_not_silently_lost() {
+        let dir = std::env::temp_dir().join("icedreader-progress-corrupt-test");
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("progress.json");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(dir.join("progress.json.corrupt"));
+        fs::write(&path, b"{ not json").unwrap();
+
+        let mut store = ProgressStore::open(path.clone()).unwrap();
+        assert_eq!(
+            fs::read(dir.join("progress.json.corrupt")).unwrap(),
+            b"{ not json"
+        );
+        store
+            .set(
+                "id:x".into(),
+                Locator {
+                    href: "/a".into(),
+                    fraction: 0.5,
+                    cfi: None,
+                },
+            )
+            .unwrap();
+        let reloaded = ProgressStore::open(path).unwrap();
+        assert!(reloaded.get("id:x").is_some());
+    }
+
+    #[test]
+    fn unavailable_store_refuses_writes_instead_of_pretending() {
+        let path = std::env::temp_dir().join("icedreader-progress-unavailable.json");
+        let mut store = ProgressStore::unavailable(path, "permission denied");
+        let err = store
+            .set(
+                "id:x".into(),
+                Locator {
+                    href: "/a".into(),
+                    fraction: 0.5,
+                    cfi: None,
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("不可用"), "{err}");
     }
 
     #[test]

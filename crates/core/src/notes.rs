@@ -11,9 +11,11 @@
 //! 里段落之间那个空格的字节下标，所以摘抄行在**任何一次重写**（位置回填、改
 //! 备注）之后都能从记录原样摊回多条引用，而不是写一次就不能动。摘抄行的最后
 //! 一条固定是 `> （全书 N% · 划于 …）`。
-//! 其后到下一个保护区 / `##` 章标题 = 用户笔记区。重写只动保护区，
-//! 用户区逐字保留（阅读器备注框与外部 md 软件写的是同一处）。按「注释块后
-//! 连续的 `> ` 行」认摘抄行。缺 `id:` 的块与手写无块段落原样保留。
+//! 其后到下一个保护区 / 程序生成的章标题（`## 【书中位置 …】` 或旧版
+//! `## 第 N 章 · …`） = 用户笔记区；用户自己在备注里写 `## 参考` 之类的
+//! Markdown 标题不算边界。重写只动保护区，用户区逐字保留（阅读器备注框与
+//! 外部 md 软件写的是同一处）。按「注释块后连续的 `> ` 行」认摘抄行。缺
+//! `id:` 的块与手写无块段落原样保留。
 //!
 //! 删除是**真删**：删划线 = 注释块、摘抄行、用户备注区一起移除（因此变空的
 //! 章标题一并清掉），md 不留痕；删备注 = 只清用户区，注释块与摘抄行保留
@@ -175,12 +177,52 @@ fn split_lines(text: &str) -> Vec<String> {
     text.lines().map(|l| l.to_string()).collect()
 }
 
+/// Original line-ending style + count of trailing newlines, preserved across a
+/// rewrite so an external editor's CRLF file and trailing blank lines survive.
+#[derive(Clone, Copy)]
+struct TextStyle {
+    sep: &'static str,
+    trailing: usize,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            sep: "\n",
+            trailing: 1,
+        }
+    }
+}
+
+fn style_of(text: &str) -> TextStyle {
+    if text.is_empty() {
+        return TextStyle::default();
+    }
+    let sep = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let bytes = text.as_bytes();
+    let mut i = bytes.len();
+    let mut trailing = 0usize;
+    while i > 0 && bytes[i - 1] == b'\n' {
+        trailing += 1;
+        i -= 1;
+        if i > 0 && bytes[i - 1] == b'\r' {
+            i -= 1;
+        }
+    }
+    TextStyle { sep, trailing }
+}
+
 fn is_note_open(line: &str) -> bool {
     line.trim_start().starts_with(NOTE_OPEN)
 }
 
+/// Program-generated chapter anchor. User prose inside a note may freely use
+/// Markdown `## 参考` headings; only the headings this app writes separate
+/// archive sections. Old archives used `## 第 N 章 · …`, current ones use
+/// `## 【书中位置 N/M】 …`.
 fn is_section(line: &str) -> bool {
-    line.starts_with("## ")
+    let line = line.trim_end_matches('\r');
+    line.starts_with("## 【书中位置 ") || (line.starts_with("## 第 ") && line.contains(" 章 · "))
 }
 
 fn parse_fields(open_lines: &[String]) -> Option<String> {
@@ -262,7 +304,12 @@ fn parse(text: &str) -> Vec<Seg> {
     segs
 }
 
+#[cfg(test)]
 fn serialize(segs: &[Seg]) -> String {
+    serialize_styled(segs, TextStyle::default())
+}
+
+fn serialize_styled(segs: &[Seg], style: TextStyle) -> String {
     let mut out: Vec<String> = Vec::new();
     for seg in segs {
         match seg {
@@ -276,17 +323,19 @@ fn serialize(segs: &[Seg]) -> String {
             }
         }
     }
-    // 去掉收尾多余空行，保证恰好一个结尾换行（保持文件整洁）。
+    // 去掉收尾空行；随后按原文件的换行风格与原有结尾换行数补回，
+    // 保证内部空行不丢、CRLF 与末尾空行也原样保留。
     while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     if out.is_empty() {
-        String::new()
-    } else {
-        let mut s = out.join("\n");
-        s.push('\n');
-        s
+        return String::new();
     }
+    let mut s = out.join(style.sep);
+    for _ in 0..style.trailing {
+        s.push_str(style.sep);
+    }
+    s
 }
 
 fn is_blank_line(line: &str) -> bool {
@@ -351,19 +400,20 @@ fn excerpt_for(entry: &NoteEntry) -> Vec<String> {
 /// 用户最新意图，覆盖用户区）；不存在 → 归入 `section_title` 章（没有则
 /// 在文末建章），插到该章内容之后。返回新全文。
 pub fn upsert(text: &str, entry: &NoteEntry) -> String {
+    let style = style_of(text);
     let (meta, body) = split_meta(text);
-    let updated = upsert_body(&body, entry);
+    let updated = upsert_body(&body, entry, style);
     join_meta(&meta, &updated)
 }
 
-fn upsert_body(text: &str, entry: &NoteEntry) -> String {
+fn upsert_body(text: &str, entry: &NoteEntry, style: TextStyle) -> String {
     let mut segs = parse(text);
     if let Some(pos) = segs
         .iter()
         .position(|s| s.id() == Some(entry.highlight.id.as_str()))
     {
         segs[pos] = note_from_entry(entry);
-        return serialize(&segs);
+        return serialize_styled(&segs, style);
     }
     let note_seg = note_from_entry(entry);
     if let Some(sec) = find_section(&segs, &entry.section_title) {
@@ -374,7 +424,7 @@ fn upsert_body(text: &str, entry: &NoteEntry) -> String {
             match seg {
                 Seg::Note(_) => insert_at = k + 1,
                 Seg::Text(lines) => {
-                    if lines.first().is_some_and(|l| l.starts_with("## ")) {
+                    if lines.first().is_some_and(|l| is_section(l)) {
                         break;
                     }
                 }
@@ -392,25 +442,26 @@ fn upsert_body(text: &str, entry: &NoteEntry) -> String {
                 [Seg::Text(vec![String::new()]), note_seg],
             );
         }
-        serialize(&segs)
+        serialize_styled(&segs, style)
     } else {
         // 无此章：文末追加（标题后空一行再放条目）。
         segs.push(Seg::Text(vec![entry.section_title.clone()]));
         segs.push(Seg::Text(vec![String::new()]));
         segs.push(note_seg);
-        serialize(&segs)
+        serialize_styled(&segs, style)
     }
 }
 
 /// 删除备注：只清掉该条的用户区，保护区与摘抄行逐字保留（划线还在）。
 /// 用户区本来就是空的返回 `None`（无改动）；id 不在档案里也返回 `None`。
 pub fn clear_note(text: &str, id: &str) -> Option<String> {
+    let style = style_of(text);
     let (meta, body) = split_meta(text);
-    let updated = clear_note_body(&body, id)?;
+    let updated = clear_note_body(&body, id, style)?;
     Some(join_meta(&meta, &updated))
 }
 
-fn clear_note_body(text: &str, id: &str) -> Option<String> {
+fn clear_note_body(text: &str, id: &str, style: TextStyle) -> Option<String> {
     let mut segs = parse(text);
     let pos = segs.iter().position(|s| s.id() == Some(id))?;
     let Seg::Note(note) = &mut segs[pos] else {
@@ -422,7 +473,7 @@ fn clear_note_body(text: &str, id: &str) -> Option<String> {
     // 留一个空行：同一章里还有下一条时，摘抄行与下一个保护区之间不会贴在一起
     // （文末的空行由 `serialize` 收尾时去掉）。
     note.note = vec![String::new()];
-    Some(serialize(&segs))
+    Some(serialize_styled(&segs, style))
 }
 
 /// unix 秒 → `YYYY-MM-DD HH:MM`，**本机时区**。用于摘抄行的「划于 …」；
@@ -440,29 +491,31 @@ fn human_stamp(secs: i64) -> String {
 /// 真删一条划线：注释块、摘抄行与用户备注区一起移除，md 不留痕；因此变空的
 /// 章标题一并清掉。id 不在档案里返回 `None`。
 pub fn remove_note(text: &str, id: &str) -> Option<String> {
+    let style = style_of(text);
     let (meta, body) = split_meta(text);
-    let updated = remove_note_body(&body, id)?;
+    let updated = remove_note_body(&body, id, style)?;
     Some(join_meta(&meta, &updated))
 }
 
-fn remove_note_body(text: &str, id: &str) -> Option<String> {
+fn remove_note_body(text: &str, id: &str, style: TextStyle) -> Option<String> {
     let mut segs = parse(text);
     let pos = segs.iter().position(|s| s.id() == Some(id))?;
     let Seg::Note(_) = segs.remove(pos) else {
         return None;
     };
-    Some(serialize(&prune_empty_sections(segs)))
+    Some(serialize_styled(&prune_empty_sections(segs), style))
 }
 
 /// 回填全书位置：只重写该条的注释块与摘抄行，用户笔记区逐字保留。
 /// id 不在档案里返回 `None`。
 pub fn update_pos(text: &str, id: &str, entry: &NoteEntry) -> Option<String> {
+    let style = style_of(text);
     let (meta, body) = split_meta(text);
-    let updated = update_pos_body(&body, id, entry)?;
+    let updated = update_pos_body(&body, id, entry, style)?;
     Some(join_meta(&meta, &updated))
 }
 
-fn update_pos_body(text: &str, id: &str, entry: &NoteEntry) -> Option<String> {
+fn update_pos_body(text: &str, id: &str, entry: &NoteEntry, style: TextStyle) -> Option<String> {
     let mut segs = parse(text);
     let pos = segs.iter().position(|s| s.id() == Some(id))?;
     let Seg::Note(note) = &mut segs[pos] else {
@@ -471,7 +524,7 @@ fn update_pos_body(text: &str, id: &str, entry: &NoteEntry) -> Option<String> {
     note.open_lines = entry.comment_lines();
     let excerpt = excerpt_for(entry);
     note.excerpt = (!excerpt.is_empty()).then_some(excerpt);
-    Some(serialize(&segs))
+    Some(serialize_styled(&segs, style))
 }
 
 /// 清掉因此变空的自动建章标题（标题下到下一个 `## ` 或文尾之间既无 Note 也
@@ -480,7 +533,7 @@ fn prune_empty_sections(mut segs: Vec<Seg>) -> Vec<Seg> {
     let mut i = 0;
     while i < segs.len() {
         let is_heading = matches!(&segs[i], Seg::Text(lines)
-            if lines.first().is_some_and(|l| l.starts_with("## ")));
+            if lines.first().is_some_and(|l| is_section(l)));
         if !is_heading {
             i += 1;
             continue;
@@ -494,7 +547,7 @@ fn prune_empty_sections(mut segs: Vec<Seg>) -> Vec<Seg> {
                     break;
                 }
                 Seg::Text(t) => {
-                    if t.first().is_some_and(|l| l.starts_with("## ")) {
+                    if t.first().is_some_and(|l| is_section(l)) {
                         break;
                     }
                     if t.iter().any(|l| !is_blank_line(l)) {
@@ -554,7 +607,7 @@ pub fn stored_highlights(text: &str) -> Vec<StoredHighlight> {
         match seg {
             Seg::Text(lines) => {
                 if let Some(head) = lines.first() {
-                    if head.starts_with("## ") {
+                    if is_section(head) {
                         section = head.clone();
                     }
                 }
@@ -963,6 +1016,40 @@ mod tests {
         assert!(with_head.contains("我自己小节\n\n正文内容"));
         assert!(with_head.contains("b 的笔记"));
         assert!(with_head.contains("a 的笔记"));
+    }
+
+    #[test]
+    fn user_markdown_heading_inside_note_is_not_a_section_boundary() {
+        let note = "开头\n\n## 参考\n\n- 甲";
+        let v1 = upsert("", &entry("a", note));
+        let parsed = notes_of(&v1);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, note);
+
+        // Editing the note keeps the user's heading exactly once.
+        let edited = "开头\n\n## 参考\n\n- 乙";
+        let v2 = upsert(&v1, &entry("a", edited));
+        assert_eq!(v2.matches("## 参考").count(), 1, "{v2}");
+        assert_eq!(notes_of(&v2)[0].1, edited);
+        assert!(stored_highlights(&v2)[0].section_title.contains("第 1 章"));
+
+        // Deleting the highlight takes the user's heading with it (no orphans).
+        let removed = remove_note(&v2, "a").unwrap();
+        assert_eq!(removed, "");
+    }
+
+    #[test]
+    fn crlf_and_trailing_blank_lines_survive_rewrites() {
+        let base = upsert("", &entry("a", "旧笔记"));
+        let crlf = format!("{}\r\n", base.replace('\n', "\r\n"));
+        let out = upsert(&crlf, &entry("a", "新行一\n新行二"));
+        assert!(out.contains("新行一\r\n新行二"), "{out:?}");
+        assert!(out.ends_with("\r\n\r\n"), "{out:?}");
+        assert!(
+            !out.replace("\r\n", "").contains('\n'),
+            "all newlines stay CRLF: {out:?}"
+        );
+        assert_eq!(notes_of(&out)[0].1, "新行一\n新行二");
     }
 
     #[test]

@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use iced_reader_core::{
     book_extension, clean_person_list, clean_title, collect_publisher_fonts, progress_key,
-    read_meta_file, resolved_title, write_meta_file, AnnotationStore, Book, BookMeta, ChapterView,
-    FontSettingsView, FontSlot, Highlight, Locator, Metadata, ProgressStore, SettingsStore,
-    SpineItem, TocNode, COLOR_GREEN, COLOR_YELLOW, PDF_FORMAT,
+    read_meta_file, resolved_title, temp_sibling_path, write_meta_file, AnnotationStore, Book,
+    BookMeta, ChapterView, FontSettingsView, FontSlot, Highlight, Locator, Metadata, ProgressStore,
+    SettingsStore, SpineItem, TocNode, COLOR_GREEN, COLOR_YELLOW, PDF_FORMAT,
 };
 use serde::Serialize;
 use tauri::Manager;
@@ -120,8 +120,13 @@ async fn open_book(
     // 落档（只写一次）：这本书首次进入书架时的库内文件名 + 那时文件的 MD5。
     // 幂等，之后每次打开只是一次 md 读取；失败不致命（下次打开/保存会再试）。
     if !file_name.is_empty() {
-        if let Err(err) = notes::stamp_import_identity(&imported, &file_name) {
-            eprintln!("落档失败（{file_name}）：{err}");
+        match notes::lock_md_writes() {
+            Ok(_md) => {
+                if let Err(err) = notes::stamp_import_identity(&imported, &file_name) {
+                    eprintln!("落档失败（{file_name}）：{err}");
+                }
+            }
+            Err(err) => eprintln!("落档跳过（{file_name}）：{err}"),
         }
     }
     let cached_signals = book_signals::read_all_cached().get(&file_name).cloned();
@@ -328,9 +333,12 @@ fn write_notes_text(file_name: &str, text: &str) -> crate::error::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("md.tmp");
+    let tmp = temp_sibling_path(&path);
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -347,6 +355,7 @@ fn list_annotations(
     file_name: String,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<Vec<Highlight>> {
+    let _md = notes::lock_md_writes()?;
     let store = state
         .annotations
         .lock()
@@ -374,6 +383,7 @@ fn add_annotation(
     pos: Option<f64>,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<Highlight> {
+    let _md = notes::lock_md_writes()?;
     // 颜色规范化：只认 yellow/green，其余归默认黄（存储 key 即 ::highlight 名）。
     let color = if color == COLOR_GREEN {
         COLOR_GREEN.to_string()
@@ -416,6 +426,7 @@ fn set_annotation_pos(
     pos: f64,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    let _md = notes::lock_md_writes()?;
     state.annotations.lock()?.set_pos(&file_name, &id, pos)?;
     Ok(())
 }
@@ -429,6 +440,7 @@ fn delete_annotation(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    let _md = notes::lock_md_writes()?;
     state.annotations.lock()?.remove(&file_name, &id)?;
     Ok(())
 }
@@ -440,6 +452,7 @@ fn delete_note(
     id: String,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    let _md = notes::lock_md_writes()?;
     state.annotations.lock()?.clear_note(&file_name, &id)?;
     Ok(())
 }
@@ -455,6 +468,7 @@ fn save_note(
     note: String,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    let _md = notes::lock_md_writes()?;
     // 划线必须在当前书里；章归属需要打开的书（spine 标题）。
     let rec = state
         .annotations
@@ -469,6 +483,7 @@ fn save_note(
 /// 读出整本伴生 md 的用户笔记（id → 笔记），供悬停浮层与划线列表。
 #[tauri::command]
 fn read_notes(file_name: String) -> crate::error::Result<Vec<NoteView>> {
+    let _md = notes::lock_md_writes()?;
     let text = read_notes_text(&file_name)?;
     Ok(notes::notes_of(&text)
         .into_iter()
@@ -886,6 +901,8 @@ async fn set_book_meta(
     if !path.is_file() {
         return Err("书不在书库中".into());
     }
+    // Serialise against highlight/note writes for the whole multi-step rename.
+    let _md = notes::lock_md_writes()?;
 
     let existing = read_meta_file(&md_path)?;
     // File-bound profile (dc:title base + progress key). Opening an epub only
@@ -930,36 +947,6 @@ async fn set_book_meta(
     );
     let needs_rename = !old_stem.eq_ignore_ascii_case(&target_stem);
 
-    let (final_name, final_md_path) = if needs_rename {
-        let new_name = library::rename_book_files(&dir, &file_name, &target_stem)?;
-        // `id:` / `path:` progress keys survive a rename untouched; only the
-        // `lib:` key (which embeds the file name) must be carried over, along
-        // with the cached quality signals under the old name. Highlights need
-        // no migration: the book's md travels with the book file.
-        if profile.progress_key.starts_with("lib:") {
-            // The key embeds the file name *and its format*: renaming a PDF
-            // must not carry the EPUB of the same title along.
-            let new_lib_key = format!("lib:{}.{}", target_stem.to_lowercase(), extension);
-            state
-                .progress
-                .lock()?
-                .rename_key(&profile.progress_key, &new_lib_key)?;
-        }
-        book_signals::rename_key(&file_name, &new_name);
-        // Drop cached shelf metadata/cover bytes for the old path/name so the
-        // next listing/profile call rebuilds them under the new identity.
-        if let Ok(mut cache) = state.library_meta.lock() {
-            cache.remove(&path);
-        }
-        if let Ok(mut cache) = state.covers.lock() {
-            cache.remove(&file_name);
-        }
-        let final_md = library::meta_path_for(&dir, &new_name)?;
-        (new_name, final_md)
-    } else {
-        (file_name.clone(), md_path)
-    };
-
     let meta = BookMeta {
         // 落档字段纯透传：`set_book_meta` 不写它们（写入时机是「首次进书架」）。
         original_book_file: existing.as_ref().and_then(|m| m.original_book_file.clone()),
@@ -973,7 +960,65 @@ async fn set_book_meta(
         publisher: clean_title(&fields.publisher),
         isbn: clean_title(&fields.isbn),
     };
-    write_meta_file(&final_md_path, &meta)?;
+    let final_name = if needs_rename {
+        let new_name = library::rename_book_files(&dir, &file_name, &target_stem)?;
+        let final_md = library::meta_path_for(&dir, &new_name)?;
+        // `id:` / `path:` progress keys survive a rename untouched; only the
+        // `lib:` key (which embeds the file name) must be carried over, along
+        // with the cached quality signals under the old name. Highlights need
+        // no migration: the book's md travels with the book file.
+        let new_lib_key = format!("lib:{}.{}", target_stem.to_lowercase(), extension);
+        let migrate = (|| -> crate::error::Result<()> {
+            if profile.progress_key.starts_with("lib:") {
+                // The key embeds the file name *and its format*: renaming a PDF
+                // must not carry the EPUB of the same title along.
+                state
+                    .progress
+                    .lock()?
+                    .rename_key(&profile.progress_key, &new_lib_key)?;
+            }
+            book_signals::rename_key(&file_name, &new_name);
+            // Drop cached shelf metadata/cover bytes for the old path/name so
+            // the next listing/profile call rebuilds them under the new identity.
+            if let Ok(mut cache) = state.library_meta.lock() {
+                cache.remove(&path);
+            }
+            if let Ok(mut cache) = state.covers.lock() {
+                cache.remove(&file_name);
+            }
+            write_meta_file(&final_md, &meta)?;
+            Ok(())
+        })();
+        if let Err(err) = migrate {
+            // Roll the rename and the migrated keys back so a failed save never
+            // leaves the book renamed with stale progress/md state.
+            if profile.progress_key.starts_with("lib:") {
+                if let Ok(mut store) = state.progress.lock() {
+                    let _ = store.rename_key(&new_lib_key, &profile.progress_key);
+                }
+            }
+            book_signals::rename_key(&new_name, &file_name);
+            let back = library::rename_book_files(&dir, &new_name, old_stem);
+            if let Ok(mut cache) = state.library_meta.lock() {
+                cache.remove(&dir.join(&new_name));
+                cache.remove(&path);
+            }
+            if let Ok(mut cache) = state.covers.lock() {
+                cache.remove(&new_name);
+                cache.remove(&file_name);
+            }
+            let hint = if back.is_ok() {
+                "已回滚书文件改名"
+            } else {
+                "回滚书文件改名失败，请检查书库目录"
+            };
+            return Err(format!("{err}（{hint}）").into());
+        }
+        new_name
+    } else {
+        write_meta_file(&md_path, &meta)?;
+        file_name.clone()
+    };
     // The md changed under the shelf's cache: drop the old and (after a rename)
     // the new key. The book profile itself is file-bound and stays valid.
     if let Ok(mut cache) = state.library_meta.lock() {
@@ -1083,9 +1128,20 @@ pub fn run() {
         .setup(|app| {
             portable::ensure_layout()?;
             if let Ok(file) = portable::progress_file() {
-                if let Ok(store) = ProgressStore::open(file) {
-                    if let Ok(mut slot) = app.state::<AppState>().progress.lock() {
-                        *slot = store;
+                match ProgressStore::open(file.clone()) {
+                    Ok(store) => {
+                        if let Ok(mut slot) = app.state::<AppState>().progress.lock() {
+                            *slot = store;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("读取进度文件失败：{err}");
+                        // Never fall back to a silent in-memory store that
+                        // pretends every save succeeded: keep the path and make
+                        // save_progress return the error to the UI.
+                        if let Ok(mut slot) = app.state::<AppState>().progress.lock() {
+                            *slot = ProgressStore::unavailable(file, err.to_string());
+                        }
                     }
                 }
             }

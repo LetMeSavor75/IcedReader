@@ -67,7 +67,8 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Marker that opens the metadata comment block in the md file.
 pub const META_OPEN: &str = "<!-- icedreader-meta";
@@ -276,7 +277,7 @@ pub fn resolved_title(overlay: Option<&BookMeta>, base: &str) -> String {
 pub fn parse_meta(text: &str) -> Option<BookMeta> {
     let start = text.find(META_OPEN)?;
     let after = &text[start + META_OPEN.len()..];
-    let end = after.find("-->")?;
+    let end = meta_block_end(after)?;
     let body = &after[..end];
     let mut meta = BookMeta::default();
     for line in body.lines() {
@@ -325,10 +326,37 @@ pub fn read_meta_file(path: &Path) -> io::Result<Option<BookMeta>> {
     }
 }
 
+/// Offset of the metadata block's closing line (`-->` alone on its line).
+///
+/// A field value may itself contain `-->` (for example a subtitle such as
+/// `第三卷 --> 完结`); only a `-->` that starts its own line and has nothing
+/// but whitespace after it closes the comment block.
+fn meta_block_end(after: &str) -> Option<usize> {
+    let bytes = after.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = after[from..].find("-->") {
+        let at = from + rel;
+        let starts_line = at == 0 || matches!(bytes[at - 1], b'\n' | b'\r');
+        if starts_line {
+            let rest = &after[at + 3..];
+            let line_rest = rest.split(['\n', '\r']).next().unwrap_or("");
+            if line_rest.trim().is_empty() {
+                return Some(at);
+            }
+        }
+        from = at + 3;
+    }
+    None
+}
+
 fn write_field(out: &mut String, key: &str, value: &str) {
     out.push_str(key);
     out.push_str(": ");
-    out.push_str(value);
+    // Values are one line per field: a line break in a hand-built BookMeta
+    // would otherwise split the key and corrupt the block.
+    for ch in value.chars() {
+        out.push(if ch == '\r' || ch == '\n' { ' ' } else { ch });
+    }
     out.push('\n');
 }
 
@@ -368,29 +396,35 @@ pub fn split_meta(text: &str) -> (String, String) {
         return (String::new(), text.to_string());
     };
     let after = &text[start + META_OPEN.len()..];
-    let Some(end) = after.find("-->") else {
+    let Some(end) = meta_block_end(after) else {
         // Unterminated block: treat the whole file as user content rather than
         // truncating it (the reader parses no metadata in this case either).
         return (String::new(), text.to_string());
     };
     let block_end = start + META_OPEN.len() + end + "-->".len();
     let mut body_start = block_end;
-    // Swallow the newline that ends the `-->` line, then any blank lines, so a
-    // rewritten block does not accumulate whitespace on every save.
+    // Swallow the line ending that terminates the `-->` line, then any blank
+    // lines that merely separate the block from the body. Do not swallow
+    // spaces: indentation at the start of the body is user content.
     let bytes = text.as_bytes();
     while body_start < bytes.len() && (bytes[body_start] == b'\n' || bytes[body_start] == b'\r') {
         body_start += 1;
     }
-    while body_start < bytes.len()
-        && (bytes[body_start] == b'\n' || bytes[body_start] == b'\r' || bytes[body_start] == b' ')
-    {
-        body_start += 1;
-    }
-    let mut block = text[..block_end].to_string();
+    let prefix = &text[..start];
+    let rest = &text[body_start..];
+    let mut block = text[start..block_end].to_string();
     if !block.ends_with('\n') {
         block.push('\n');
     }
-    (block, text[body_start..].to_string())
+    let mut body = String::with_capacity(prefix.len() + rest.len() + 1);
+    body.push_str(prefix);
+    if !prefix.is_empty() && !rest.is_empty() && !body.ends_with('\n') && !body.ends_with('\r') {
+        // The removed block sat between the prefix and this line; keep a line
+        // break so the prefix and the rest do not run together.
+        body.push('\n');
+    }
+    body.push_str(rest);
+    (block, body)
 }
 
 /// Put a metadata block back on top of a file body. An empty `block` leaves the
@@ -403,11 +437,27 @@ pub fn join_meta(block: &str, body: &str) -> String {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    if !body.trim().is_empty() {
-        out.push('\n');
+    if !body.is_empty() {
+        if !body.starts_with(['\n', '\r']) {
+            out.push('\n');
+        }
         out.push_str(body);
     }
     out
+}
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A process-unique sibling path for an atomic write (`<name>.<pid>.<seq>.tmp`).
+/// Every writer gets its own temp file, so concurrent writers never rename each
+/// other's half-written bytes into place.
+pub fn temp_sibling_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 /// Atomically write the companion md (tmp + rename), creating parents if needed.
@@ -423,9 +473,13 @@ pub fn write_meta_file(path: &Path, meta: &BookMeta) -> io::Result<()> {
         Err(err) => return Err(err),
     };
     let (_, body) = split_meta(&existing);
-    let tmp = path.with_extension("md.tmp");
+    let tmp = temp_sibling_path(path);
     fs::write(&tmp, join_meta(&format_meta(meta), &body))?;
-    fs::rename(&tmp, path)
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -709,6 +763,61 @@ mod tests {
 
         // Missing file → None.
         assert_eq!(read_meta_file(&dir.join("nope.md")).unwrap(), None);
+    }
+
+    #[test]
+    fn value_containing_comment_close_roundtrips() {
+        let meta = BookMeta {
+            title: "示例书".into(),
+            subtitle: "第三卷 --> 完结".into(),
+            ..Default::default()
+        };
+        let text = format_meta(&meta);
+        let back = parse_meta(&text).expect("parse own output");
+        assert_eq!(back, meta);
+        let (block, body) = split_meta(&format!("{text}\n## 正文\n"));
+        assert!(block.contains("subtitle: 第三卷 --> 完结\n"), "{block}");
+        assert_eq!(body, "## 正文\n");
+        // A newline smuggled into a field cannot split the block in two.
+        let multiline = BookMeta {
+            title: "第一行\n第二行".into(),
+            ..Default::default()
+        };
+        let formatted = format_meta(&multiline);
+        assert_eq!(
+            parse_meta(&formatted).unwrap().title,
+            "第一行 第二行",
+            "{formatted}"
+        );
+    }
+
+    #[test]
+    fn split_meta_keeps_prose_above_the_block_and_body_indentation() {
+        let text = "我写在顶部的一行\n\n<!-- icedreader-meta\ntitle: 示例书\n-->\n\n  缩进的正文\n";
+        let (block, body) = split_meta(text);
+        assert!(block.starts_with("<!-- icedreader-meta"));
+        assert_eq!(body, "我写在顶部的一行\n\n  缩进的正文\n");
+
+        let dir = std::env::temp_dir().join("icedreader-meta-prefix-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("书.epub.md");
+        fs::write(&path, text).unwrap();
+        write_meta_file(
+            &path,
+            &BookMeta {
+                title: "新名".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("<!-- icedreader-meta\n"));
+        assert!(saved.contains("title: 新名\n"));
+        assert!(
+            saved.contains("我写在顶部的一行\n\n  缩进的正文\n"),
+            "{saved}"
+        );
     }
 
     #[test]
