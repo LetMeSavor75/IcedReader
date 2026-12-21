@@ -1025,6 +1025,25 @@ pub fn analyze_book(
     })
 }
 
+/// Coarse 同书 fingerprint for PDFs: title, outline labels, producer and page
+/// count. When all three text fields are empty there is no distinguishing
+/// information, so return empty (the shelf never groups empty fingerprints).
+pub(crate) fn pdf_fingerprint(
+    pages: usize,
+    title: &str,
+    outline_key: &str,
+    producer: &str,
+) -> String {
+    if title.is_empty() && outline_key.is_empty() && producer.is_empty() {
+        String::new()
+    } else {
+        sha16(&format!(
+            "pdf|{}|{}|{}|{}",
+            pages, title, outline_key, producer
+        ))
+    }
+}
+
 /// First-import signals for a **PDF**: measured facts about what the reader can
 /// do with it (text layer, font embedding, outline, metadata) plus a
 /// fingerprint that groups identical files for the 同书 hint.
@@ -1107,17 +1126,12 @@ pub fn analyze_pdf(path: &std::path::Path, rev: &str) -> crate::error::Result<Bo
     // PDFs would collide on a non-empty hash, so leave the fingerprint empty
     // (the shelf never groups empty fingerprints).
     let outline_labels = flatten_toc_labels(&doc.outline());
-    let title = info.title.as_deref().unwrap_or("").trim();
-    let producer = info.producer.as_deref().unwrap_or("").trim();
-    let outline_key = outline_labels.join("/");
-    let fingerprint = if title.is_empty() && outline_key.is_empty() && producer.is_empty() {
-        String::new()
-    } else {
-        sha16(&format!(
-            "pdf|{}|{}|{}|{}",
-            quality.pages, title, outline_key, producer
-        ))
-    };
+    let fingerprint = pdf_fingerprint(
+        quality.pages,
+        info.title.as_deref().unwrap_or("").trim(),
+        &outline_labels.join("/"),
+        info.producer.as_deref().unwrap_or("").trim(),
+    );
     Ok(BookSignals {
         rev: rev.to_string(),
         chars: 0,
@@ -2148,6 +2162,18 @@ mod tests {
     /// PDF grades answer "what can the reader do with this file?" (用户口径
     /// 2026-09-15): real text + embedded fonts + outline = 优; a scan with an
     /// OCR layer = 良; a plain scan = 中.
+    #[test]
+    fn pdf_fingerprint_requires_distinguishing_metadata() {
+        assert!(pdf_fingerprint(100, "", "", "").is_empty());
+        assert!(!pdf_fingerprint(100, "书名", "", "").is_empty());
+        assert!(!pdf_fingerprint(100, "", "第一章", "").is_empty());
+        assert!(!pdf_fingerprint(100, "", "", "Producer").is_empty());
+        assert_ne!(
+            pdf_fingerprint(100, "书名", "", ""),
+            pdf_fingerprint(101, "书名", "", "")
+        );
+    }
+
     #[test]
     fn pdf_grades_follow_the_text_layer() {
         use iced_reader_pdf::{PdfQuality, TextLayer};

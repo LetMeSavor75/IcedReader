@@ -30,6 +30,24 @@ pub struct ProgressRecord {
     pub updated_at: i64,
 }
 
+fn corrupt_backup_path(path: &Path) -> PathBuf {
+    let base = path.with_extension("json.corrupt");
+    if !base.exists() {
+        return base;
+    }
+    let name = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "progress.json.corrupt".into());
+    for n in 2u32..10_000 {
+        let candidate = base.with_file_name(format!("{name}.{n}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
 #[derive(Debug, Default)]
 pub struct ProgressStore {
     path: Option<PathBuf>,
@@ -76,7 +94,8 @@ impl ProgressStore {
                 Err(err) => {
                     // Corrupt JSON: keep a copy of the exact bytes before the
                     // first later save replaces the file with a valid one.
-                    let backup = path.with_extension("json.corrupt");
+                    // Never overwrite an earlier corrupt backup.
+                    let backup = corrupt_backup_path(&path);
                     fs::copy(&path, &backup).map_err(|e| {
                         CoreError::msg(format!(
                             "进度文件损坏（{err}），且备份到 {} 失败：{e}",
@@ -327,6 +346,7 @@ mod tests {
         let path = dir.join("progress.json");
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(dir.join("progress.json.corrupt"));
+        let _ = fs::remove_file(dir.join("progress.json.corrupt.2"));
         fs::write(&path, b"{ not json").unwrap();
 
         let mut store = ProgressStore::open(path.clone()).unwrap();
@@ -344,8 +364,20 @@ mod tests {
                 },
             )
             .unwrap();
-        let reloaded = ProgressStore::open(path).unwrap();
+        let reloaded = ProgressStore::open(path.clone()).unwrap();
         assert!(reloaded.get("id:x").is_some());
+
+        // A second corruption keeps the first backup and writes .corrupt.2.
+        fs::write(&path, b"broken again").unwrap();
+        let _ = ProgressStore::open(path).unwrap();
+        assert_eq!(
+            fs::read(dir.join("progress.json.corrupt")).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(
+            fs::read(dir.join("progress.json.corrupt.2")).unwrap(),
+            b"broken again"
+        );
     }
 
     #[test]

@@ -215,6 +215,9 @@ fn disjoint(a: &[String], b: &[String]) -> bool {
 /// book" from partial agreement would be worse than saying so.
 fn classify(sigs: &[&BookSignals]) -> (RelationKind, String) {
     let tocs: Vec<Vec<String>> = sigs.iter().map(|s| toc_key(s)).collect();
+    // Missing headings/outline say nothing about the relation: empty sequences
+    // must never compare equal or subset-match a real TOC.
+    let all_nonempty = tocs.iter().all(|t| !t.is_empty());
 
     let all_typeset = sigs
         .iter()
@@ -253,22 +256,23 @@ fn classify(sigs: &[&BookSignals]) -> (RelationKind, String) {
         );
     }
 
-    if tocs.windows(2).all(|w| w[0] == w[1]) {
+    if all_nonempty && tocs.windows(2).all(|w| w[0] == w[1]) {
         return (
             RelationKind::SameEdition,
             "回目序列一致，但正文有真实差异——同书异版".to_string(),
         );
     }
 
-    let pair_overlaps_without_nesting =
-        |a: &Vec<String>, b: &Vec<String>| !disjoint(a, b) && !subset_of(a, b) && !subset_of(b, a);
+    let pair_overlaps_without_nesting_both = |a: &Vec<String>, b: &Vec<String>| {
+        !a.is_empty() && !b.is_empty() && !disjoint(a, b) && !subset_of(a, b) && !subset_of(b, a)
+    };
     let any_unrelated = tocs.iter().enumerate().any(|(i, a)| {
         tocs.iter()
             .skip(i + 1)
-            .any(|b| pair_overlaps_without_nesting(a, b))
+            .any(|b| pair_overlaps_without_nesting_both(a, b))
     });
 
-    if !any_unrelated {
+    if all_nonempty && !any_unrelated {
         if tocs.iter().enumerate().any(|(i, a)| {
             tocs.iter()
                 .skip(i + 1)
@@ -1065,6 +1069,19 @@ mod tests {
     }
 
     /// One 回目 set inside the other = full vs abridged.
+    #[test]
+    fn missing_heading_sequences_never_claim_same_edition_or_contained() {
+        // Different chapter text (so not same typesetting) but both have no
+        // usable headings: classify must stay Unrelated rather than treat the
+        // two empty sequences as equal/subset.
+        let a = signals(&["a"], &[""], &[10], 10);
+        let b = signals(&["different"], &[""], &[12], 12);
+        assert_eq!(classify(&[&a, &b]).0, RelationKind::Unrelated);
+        // One empty and one with headings: still cannot be "contained".
+        let c = signals(&["x"], &["第一章"], &[5], 5);
+        assert_eq!(classify(&[&a, &c]).0, RelationKind::Unrelated);
+    }
+
     #[test]
     fn subset_of_headings_is_contained() {
         let a = signals(&["a", "b", "c"], &["一", "二", "三"], &[1, 1, 1], 3);

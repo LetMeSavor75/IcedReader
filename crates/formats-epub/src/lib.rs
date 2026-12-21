@@ -9,6 +9,7 @@ pub use html::{
 };
 
 use std::collections::HashSet;
+use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -88,6 +89,49 @@ pub struct ImageStats {
 /// few MB; this only stops a pathological archive from stalling an import.
 const MAX_REF_DOC_BYTES: u64 = 64 * 1024 * 1024;
 
+struct CappedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::other("resource exceeds read budget"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+enum CappedRead {
+    Data(Vec<u8>),
+    Exceeded,
+    Failed,
+}
+
+/// Stream one archive resource into memory only up to `limit` bytes, so a
+/// single huge (or compression-bomb) entry cannot outrun the caller's budget.
+fn read_capped_resource(epub: &Epub, key: &str, limit: u64) -> CappedRead {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut writer = CappedWriter {
+        buf: Vec::new(),
+        limit,
+        exceeded: false,
+    };
+    match epub.copy_resource(key, &mut writer) {
+        Ok(_) if !writer.exceeded => CappedRead::Data(writer.buf),
+        _ if writer.exceeded => CappedRead::Exceeded,
+        _ => CappedRead::Failed,
+    }
+}
+
 /// Image inventory of one epub (entry count + decoded byte total), used by the
 /// shelf quality grade. Reading stops early once the archive is clearly a big
 /// image book, so first-import stays bounded.
@@ -121,8 +165,14 @@ pub fn image_stats(path: &std::path::Path) -> Result<ImageStats, CoreError> {
             .value()
             .unwrap_or_default()
             .to_string();
-        let Ok(data) = epub.read_resource_bytes(&key) else {
-            continue;
+        let remaining = MAX_REF_DOC_BYTES.saturating_sub(doc_bytes);
+        let data = match read_capped_resource(&epub, &key, remaining) {
+            CappedRead::Data(data) => data,
+            CappedRead::Exceeded => {
+                stats.refs_truncated = true;
+                break;
+            }
+            CappedRead::Failed => continue,
         };
         doc_bytes += data.len() as u64;
         let text = String::from_utf8_lossy(&data);
@@ -149,10 +199,12 @@ pub fn image_stats(path: &std::path::Path) -> Result<ImageStats, CoreError> {
             .value()
             .unwrap_or_default()
             .to_string();
-        let Ok(data) = epub.read_resource_bytes(&key) else {
-            continue;
+        let remaining = MAX_BYTES.saturating_sub(stats.bytes);
+        let (len, exhausted) = match read_capped_resource(&epub, &key, remaining) {
+            CappedRead::Data(data) => (data.len() as u64, false),
+            CappedRead::Exceeded => (remaining, true),
+            CappedRead::Failed => continue,
         };
-        let len = data.len() as u64;
         stats.files += 1;
         stats.bytes += len;
         let substantial = len >= SUBSTANTIAL;
@@ -172,6 +224,10 @@ pub fn image_stats(path: &std::path::Path) -> Result<ImageStats, CoreError> {
         } else {
             stats.orphan += 1;
             stats.orphan_bytes += len;
+        }
+        if exhausted {
+            stats.truncated = true;
+            break;
         }
     }
     Ok(stats)
@@ -1221,6 +1277,20 @@ mod tests {
             .chapter_html(&spine[0].href, "http://icedreader.localhost/book/t/")
             .expect("cover page");
         assert!(html.contains("id=\"cover\""), "{html}");
+    }
+
+    #[test]
+    fn capped_writer_stops_before_allocating_past_the_budget() {
+        let mut writer = CappedWriter {
+            buf: Vec::new(),
+            limit: 4,
+            exceeded: false,
+        };
+        use std::io::Write;
+        writer.write_all(b"abcd").unwrap();
+        assert!(writer.write_all(b"e").is_err());
+        assert!(writer.exceeded);
+        assert_eq!(writer.buf, b"abcd");
     }
 
     #[test]

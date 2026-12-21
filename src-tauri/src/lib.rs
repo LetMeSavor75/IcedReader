@@ -567,6 +567,22 @@ fn load_book_text(book: &dyn Book, href: &str) -> Option<String> {
     None
 }
 
+/// Progress keys are produced by `iced_reader_core::progress_key`: one of
+/// `id:<identifier>`, `lib:<relative file name>` or `path:<absolute path>`.
+/// Reject arbitrary IPC strings instead of letting them pollute/delete entries.
+fn validate_progress_key(key: &str) -> crate::error::Result<()> {
+    let Some((prefix, rest)) = key.split_once(':') else {
+        return Err("无效的进度键".into());
+    };
+    if !matches!(prefix, "id" | "lib" | "path")
+        || rest.trim().is_empty()
+        || key.chars().any(|c| c.is_control())
+    {
+        return Err("无效的进度键".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn save_progress(
     key: String,
@@ -574,6 +590,10 @@ fn save_progress(
     fraction: f64,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    validate_progress_key(&key)?;
+    if href.trim().is_empty() || !fraction.is_finite() {
+        return Err("无效的阅读位置".into());
+    }
     state
         .progress
         .lock()?
@@ -1058,6 +1078,7 @@ fn delete_book(
     progress_key: String,
     state: tauri::State<'_, AppState>,
 ) -> crate::error::Result<()> {
+    validate_progress_key(&progress_key)?;
     let dir = portable::library_dir()?;
     library::delete_book_from(&dir, &file_name)?;
     state.progress.lock()?.remove(&progress_key)?;
@@ -1258,7 +1279,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_books_into, window_title};
+    use super::{import_books_into, validate_progress_key, window_title};
+
+    #[test]
+    fn progress_key_validation_rejects_garbage() {
+        assert!(validate_progress_key("id:urn:isbn:9787111111115").is_ok());
+        assert!(validate_progress_key("lib:示例书.epub").is_ok());
+        assert!(validate_progress_key("path:c:/books/a.epub").is_ok());
+        for bad in ["", "lib", "lib:", "foo:bar", "id:   ", "lib:a\nb"] {
+            assert!(validate_progress_key(bad).is_err(), "accepted {bad:?}");
+        }
+    }
 
     #[test]
     fn title_always_contains_version() {

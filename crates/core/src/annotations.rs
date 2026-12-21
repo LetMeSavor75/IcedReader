@@ -457,6 +457,18 @@ mod tests {
         assert!(list.iter().any(|h| h.id == "b"));
         // A progress key is not a file name: it never resolves to an md.
         assert!(store_in(&dir).list("lib:书.epub").unwrap().is_empty());
+        // Note writes can locate the numbered copy's md instead of creating a
+        // duplicate in the primary md.
+        let store = store_in(&dir);
+        assert_eq!(
+            store.locate_book("书.epub", "b").unwrap().as_deref(),
+            Some("书-2.epub")
+        );
+        assert_eq!(
+            store.locate_book("书.epub", "a").unwrap().as_deref(),
+            Some("书.epub")
+        );
+        assert_eq!(store.locate_book("书.epub", "missing").unwrap(), None);
     }
 
     #[test]
