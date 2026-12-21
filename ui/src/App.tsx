@@ -233,9 +233,14 @@ export default function App() {
   }, [highlights, spine]);
 
   const createHighlight = useCallback(
-    async (href: string, anchor: HighlightAnchor, color: string, pos: number | null) => {
+    async (
+      href: string,
+      anchor: HighlightAnchor,
+      color: string,
+      pos: number | null,
+    ): Promise<boolean> => {
       const b = bookRef.current;
-      if (!b) return;
+      if (!b) return false;
       try {
         const rec = await invoke<HighlightRecord>("add_annotation", {
           fileName: fileNameOf(b),
@@ -250,8 +255,10 @@ export default function App() {
           pos,
         });
         setHighlights((prev) => [...prev, rec]);
+        return true;
       } catch (err) {
         setError(String(err));
+        return false;
       }
     },
     [],
@@ -341,28 +348,33 @@ export default function App() {
     }
   }, []);
 
-  /** 写/清一条划线的备注（伴生 md 是备注的唯一真相源）。 */
-  const saveNote = useCallback(async (id: string, note: string) => {
-    const b = bookRef.current;
-    if (!b) return;
-    const cleaned = note.trim();
-    try {
-      await invoke("save_note", {
-        fileName: fileNameOf(b),
-        bookId: b.id,
-        id,
-        note: cleaned,
-      });
-      setNotesById((prev) => {
-        const next = { ...prev };
-        if (cleaned) next[id] = cleaned;
-        else delete next[id];
-        return next;
-      });
-    } catch (err) {
-      setError(String(err));
-    }
-  }, []);
+  /** 写/清一条划线的备注（伴生 md 是备注的唯一真相源）；返回是否成功。 */
+  const saveNote = useCallback(
+    async (id: string, note: string): Promise<boolean> => {
+      const b = bookRef.current;
+      if (!b) return false;
+      const cleaned = note.trim();
+      try {
+        await invoke("save_note", {
+          fileName: fileNameOf(b),
+          bookId: b.id,
+          id,
+          note: cleaned,
+        });
+        setNotesById((prev) => {
+          const next = { ...prev };
+          if (cleaned) next[id] = cleaned;
+          else delete next[id];
+          return next;
+        });
+        return true;
+      } catch (err) {
+        setError(String(err));
+        return false;
+      }
+    },
+    [],
+  );
 
   /** 读回伴生 md 的备注（打开书后调用；书外改过的备注在此刷新）。 */
   const notesGen = useRef(0);

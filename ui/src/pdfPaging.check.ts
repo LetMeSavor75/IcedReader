@@ -27,6 +27,7 @@ const eq = (label: string, actual: unknown, expected: unknown) => {
 // 真实页面比例：A4 竖版 ≈ 210/297；横向 A4 是其倒数（≈1.414）；封面常见 2:3。
 const A4 = A4_ASPECT;
 const LANDSCAPE = 297 / 210;
+const WIDE = 16 / 9;
 const COVER = 2 / 3;
 
 // ---- 配对：封面单独，之后 2-3 / 4-5；单页一行一张 ----
@@ -67,6 +68,16 @@ eq("size fit-width double 1600x900 w", Math.round(sheetSize(A4, "width", "double
 eq("size fit-page single 1600x900 h", Math.round(sheetSize(A4, "page", "single", 1600, 900).height), 900);
 eq("size fit-page single 1600x900 w", Math.round(sheetSize(A4, "page", "single", 1600, 900).width), 636);
 eq("size fit-page landscape 1600x900 w", Math.round(sheetSize(LANDSCAPE, "page", "single", 1600, 900).width), 1273);
+// 窄窗口的 16:9 横向页：按高度贴合会超出阅读区宽，必须等比缩到宽度贴合而不是裁掉。
+const narrowWide = sheetSize(WIDE, "page", "single", 800, 468);
+eq("size fit-page 16:9 800x468 w<=area", narrowWide.width <= 800 + 1e-6, true);
+eq("size fit-page 16:9 800x468 w", Math.round(narrowWide.width), 800);
+eq("size fit-page 16:9 800x468 h", Math.round(narrowWide.height), 450);
+eq(
+  "size fit-page 16:9 800x468 aspect kept",
+  Math.round((narrowWide.width / narrowWide.height) * 1000) / 1000,
+  Math.round(WIDE * 1000) / 1000,
+);
 // 适应页面双页：放得下按高度；放不下整体缩小到放得下（不横向裁掉），比例不变。
 const fits = sheetSize(A4, "page", "double", 1600, 900);
 eq("size fit-page double fits h", Math.round(fits.height), 900);

@@ -124,11 +124,11 @@ pub fn expand_word_notes(html: &str, doc_base: &str) -> String {
         // aside lands in the output so consumed ones can be cut at the end.
         push_tracked(&mut out, &html[pos..open], pos, &mut footnotes);
         if is_self_closing(html, open_end) {
-            out.push_str(&html[open..open_end]);
+            push_tracked(&mut out, &html[open..open_end], open, &mut footnotes);
             pos = open_end;
             continue;
         }
-        out.push_str(&html[open..open_end]);
+        push_tracked(&mut out, &html[open..open_end], open, &mut footnotes);
         // Explicit `</tag>`, else HTML5 implied close: next p/h1–h6 (or EOF).
         // Do not abort the rest of the document on a missing `</p>`.
         let (body_end, after, copy_close) = match find_close_tag(html, open_end, tag) {
@@ -160,7 +160,7 @@ pub fn expand_word_notes(html: &str, doc_base: &str) -> String {
         );
         out.push_str(&converted.text);
         if copy_close {
-            out.push_str(&html[body_end..after]);
+            push_tracked(&mut out, &html[body_end..after], body_end, &mut footnotes);
         }
         // Each note's block sits right after the paragraph carrying its marker.
         for block in &converted.blocks {
@@ -175,14 +175,19 @@ pub fn expand_word_notes(html: &str, doc_base: &str) -> String {
     drop_used_asides(&out, &footnotes)
 }
 
-/// `html[start..start + slice.len()]` into `out`, keeping each aside's span
-/// pointed at the same bytes *in the output* so later edits cannot shift them.
+/// Copy `html[start..start + slice.len()]` into `out`, mapping each aside's
+/// original endpoints into output coordinates. Both endpoints are mapped
+/// independently from their *original* offsets, so an earlier expansion inside
+/// a paragraph can never make a later chunk shift an already-mapped span twice.
 fn push_tracked(out: &mut String, slice: &str, start: usize, footnotes: &mut [AsideNote]) {
-    let shift = out.len() as isize - start as isize;
+    let base = out.len();
+    let end = start + slice.len();
     for note in footnotes.iter_mut() {
-        if note.start >= start && note.start < start + slice.len() {
-            note.start = (note.start as isize + shift) as usize;
-            note.end = (note.end as isize + shift) as usize;
+        if note.start >= start && note.start < end {
+            note.out_start = Some(base + (note.start - start));
+        }
+        if note.end > start && note.end <= end {
+            note.out_end = Some(base + (note.end - start));
         }
     }
     out.push_str(slice);
@@ -215,8 +220,13 @@ struct AsideNote {
     /// Decoded, lower-cased id, plus span so consumed asides can be dropped.
     key: String,
     text: String,
+    /// Span in the original HTML (never mutated while copying chunks).
     start: usize,
     end: usize,
+    /// Same span mapped into the output as chunks are copied. Kept separately
+    /// so shifting a span cannot feed back into later original-offset lookups.
+    out_start: Option<usize>,
+    out_end: Option<usize>,
     used: bool,
 }
 
@@ -242,6 +252,8 @@ fn collect_footnote_asides(html: &str) -> Vec<AsideNote> {
                 text,
                 start: open,
                 end: close_end,
+                out_start: None,
+                out_end: None,
                 used: false,
             });
         }
@@ -279,7 +291,14 @@ fn drop_used_asides(html: &str, footnotes: &[AsideNote]) -> String {
     let mut cuts: Vec<(usize, usize)> = footnotes
         .iter()
         .filter(|n| n.used)
-        .map(|n| (n.start, n.end))
+        .filter_map(|n| {
+            let (start, end) = (n.out_start?, n.out_end?);
+            (start < end
+                && end <= html.len()
+                && html.is_char_boundary(start)
+                && html.is_char_boundary(end))
+            .then_some((start, end))
+        })
         .collect();
     if cuts.is_empty() {
         return html.to_string();
@@ -1174,6 +1193,39 @@ mod tests {
         // One block per note (a paragraph with two notes gets two).
         assert_eq!(out.matches("<div class=\"wr-notes\">").count(), 3, "{out}");
         assert_eq!(out.matches("<aside").count(), 0, "{out}");
+    }
+
+    #[test]
+    fn interleaved_asides_after_expanded_paragraphs_are_cut_cleanly() {
+        // Asides between paragraphs (not all at EOF) after an earlier paragraph
+        // grew: spans must not be shifted twice, and body text after them stays.
+        let html = concat!(
+            r##"<p>前文<a href="#fn-a"><img zy-footnote="注A很长的注文内容用于拉开输出距离"/></a>继续前文。</p>"##,
+            "\n",
+            r##"<aside epub:type="footnote" id="fn-a">注A很长的注文内容用于拉开输出距离</aside>"##,
+            "\n",
+            r##"<p>中段正文</p>"##,
+            "\n",
+            r##"<p>后文<a href="#fn-b"><img zy-footnote="注B"/></a>继续后文。</p>"##,
+            "\n",
+            r##"<aside epub:type="footnote" id="fn-b">注B</aside>"##,
+            "\n",
+            r##"<p>结尾正文</p>"##,
+        );
+        let out = expand_word_notes(html, DOC_BASE);
+        assert!(!out.contains("<aside"), "{out}");
+        assert!(out.contains("中段正文"), "{out}");
+        assert!(out.contains("结尾正文"), "{out}");
+        assert!(out.contains("继续前文"), "{out}");
+        assert!(out.contains("继续后文"), "{out}");
+        assert_eq!(out.matches("data-note=\"注B\"").count(), 1, "{out}");
+        assert_eq!(
+            out.matches(">[1]</a>注B<a class=\"wr-note-back wr-note-back-tail\"")
+                .count(),
+            1,
+            "{out}"
+        );
+        assert_eq!(out.matches("<div class=\"wr-notes\">").count(), 2, "{out}");
     }
 
     #[test]

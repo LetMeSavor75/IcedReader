@@ -17,7 +17,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use iced_reader_pdf::{is_standard_font_name, FontAudit, PageFormat, PdfDoc, RenderOptions};
+use iced_reader_pdf::{
+    is_standard_font_name, FontAudit, PageFormat, PdfDoc, RenderOptions, MAX_PAGE_WIDTH,
+    MIN_PAGE_WIDTH,
+};
 
 struct Args {
     path: PathBuf,
@@ -60,6 +63,7 @@ fn parse_args() -> Args {
                     .next()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage());
+                width = width.clamp(MIN_PAGE_WIDTH, MAX_PAGE_WIDTH);
             }
             "--pages" => {
                 let value = args.next().unwrap_or_else(|| usage());

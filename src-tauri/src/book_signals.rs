@@ -443,12 +443,16 @@ fn scan_html(raw: &str) -> Scan {
                 let mut k = i + 2;
                 let mut matches = true;
                 for nc in name.chars() {
-                    if k < n && chars[k] == nc {
+                    if k < n && chars[k].to_ascii_lowercase() == nc {
                         k += 1;
                     } else {
                         matches = false;
                         break;
                     }
+                }
+                if matches && k < n && chars[k].is_ascii_alphanumeric() {
+                    // `</styles>` does not close `<style>`.
+                    matches = false;
                 }
                 if matches {
                     // consume the whole closing tag
@@ -515,7 +519,7 @@ fn scan_html(raw: &str) -> Scan {
                     i += 1;
                     continue;
                 }
-                "script" | "style" => {
+                "script" | "style" | "title" | "noscript" => {
                     skip_until = Some(name.clone());
                     i = j; // tag body will be skipped by the '>' walk below
                            // consume tag until '>'
@@ -1817,6 +1821,24 @@ mod tests {
         assert_eq!(s.imgs, 1);
         assert_eq!(s.mojibake, 0);
         assert_eq!(s.word_notes, 0);
+    }
+
+    #[test]
+    fn scan_ignores_head_title_and_uppercase_style_close() {
+        let raw = concat!(
+            "<html><head><title>第一章 标题不该算正文</title>",
+            "<style>p{color:red}</STYLE></head>",
+            "<body><p>可见正文。</p>",
+            "<STYLE>div{}</Style><p>后面的正文。</p>",
+            "<noscript>无脚本提示</noscript></body></html>"
+        );
+        let s = scan_html(raw);
+        assert!(!s.text.contains("标题不该算正文"), "{}", s.text);
+        assert!(!s.text.contains("p{color:red}"), "{}", s.text);
+        assert!(!s.text.contains("div{}"), "{}", s.text);
+        assert!(!s.text.contains("无脚本提示"), "{}", s.text);
+        assert!(s.text.contains("可见正文"), "{}", s.text);
+        assert!(s.text.contains("后面的正文"), "{}", s.text);
     }
 
     #[test]

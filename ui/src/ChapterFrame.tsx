@@ -103,14 +103,14 @@ type Props = {
     anchor: HighlightAnchor,
     color: string,
     pos: number | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   /** Backfill a highlight's `pos` once the chapter weights are known. */
   onUpdateHighlightPos: (id: string, pos: number) => void;
   onDeleteHighlight: (id: string) => Promise<void>;
   /** 备注正文 (伴生 md 用户区) id → 文本；供 hover 浮层与列表。 */
   notesById: Record<string, string>;
-  /** 保存/清空一条划线的备注（空串 = 撤掉该备注）。 */
-  onSaveNote: (id: string, note: string) => Promise<void>;
+  /** 保存/清空一条划线的备注（空串 = 撤掉该备注）；返回是否写入成功。 */
+  onSaveNote: (id: string, note: string) => Promise<boolean>;
   /** 删除一条划线的备注（只清用户区，划线本身保留）；返回是否真的删了。 */
   onDeleteNote: (id: string) => Promise<boolean>;
   /** This chapter's first char offset into the whole book + total chars
@@ -313,6 +313,10 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
   const noteTipTargetRef = useRef<Element | null>(null);
   const keepHlTip = useRef(false);
   const hideHlTipTimer = useRef<number | null>(null);
+  /** Cleanup for the document currently wired up in the iframe. */
+  const cleanupRef = useRef<(() => void) | null>(null);
+  /** 450ms post-fonts font report timer (cleared on cleanup/unmount). */
+  const fontReportTimer = useRef<number | null>(null);
   /** Landing flash for a jumped-to element (e.g. note marker → note). Drawn on
    *  the parent page as a viewport-fixed div; a new jump remounts it via `key`
    *  so the fade animation restarts. */
@@ -759,11 +763,23 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
     setLandingFlash(null);
   }, [html]);
 
-  // Clear the fade timer on unmount so it cannot fire into a dead component.
+  // Clear timers and the current document's listeners on unmount so they cannot
+  // fire into a dead component (notifies used fonts for the old book, etc.).
   useEffect(
     () => () => {
       if (landingFlashTimer.current !== null) {
         window.clearTimeout(landingFlashTimer.current);
+      }
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      gen.current += 1;
+      if (fontReportTimer.current !== null) {
+        window.clearTimeout(fontReportTimer.current);
+        fontReportTimer.current = null;
+      }
+      if (hideHlTipTimer.current !== null) {
+        window.clearTimeout(hideHlTipTimer.current);
+        hideHlTipTimer.current = null;
       }
     },
     [],
@@ -903,7 +919,13 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
     setToolbarBusy(true);
     try {
       const pos = computeAnchorPos(anchor);
-      await onCreateHighlightRef.current(href, anchor, pickColor, pos);
+      const created = await onCreateHighlightRef.current(
+        href,
+        anchor,
+        pickColor,
+        pos,
+      );
+      if (!created) return;
       setToolbar(null);
       const doc = iframeRef.current?.contentDocument;
       doc?.getSelection()?.removeAllRanges();
@@ -943,7 +965,9 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
     committingNote.current = true;
     setToolbarBusy(true);
     try {
-      await onSaveNoteRef.current(noteEditorId, noteDraft);
+      const saved = await onSaveNoteRef.current(noteEditorId, noteDraft);
+      // Keep the editor and draft open on failure so the user can retry.
+      if (!saved) return;
       closeNoteEditor();
       setToolbar(null);
       const doc = iframeRef.current?.contentDocument;
@@ -986,6 +1010,12 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
           srcDoc={ensureHtmlLang(html, documentLang)}
           sandbox="allow-same-origin"
           onLoad={() => {
+            // Finish the previous document's listeners before wiring the new
+            // one. Doing this at the start of the new load (instead of a
+            // load listener registered by the old load) guarantees the old
+            // cleanup cannot run after the new load has filled appliedRef.
+            cleanupRef.current?.();
+            cleanupRef.current = null;
             const iframe = iframeRef.current;
             const box = containerRef.current;
             const doc = iframe?.contentDocument;
@@ -1014,7 +1044,11 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
                     customFontNamesRef.current,
                   ),
                 );
-                window.setTimeout(() => {
+                if (fontReportTimer.current !== null) {
+                  window.clearTimeout(fontReportTimer.current);
+                }
+                fontReportTimer.current = window.setTimeout(() => {
+                  fontReportTimer.current = null;
                   if (!live()) return;
                   paint(true);
                   onUsedFontsRef.current(
@@ -1163,6 +1197,7 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
             if (hostRef.current) ro.observe(hostRef.current);
 
             const cleanup = () => {
+              gen.current += 1;
               if (hlCheckRaf.current !== null) {
                 cancelAnimationFrame(hlCheckRaf.current);
                 hlCheckRaf.current = null;
@@ -1176,10 +1211,15 @@ const ChapterFrame = forwardRef<ChapterFrameHandle, Props>(function ChapterFrame
               doc.removeEventListener("keydown", onDocKeyDown);
               doc.removeEventListener("mouseover", onDocMouseOver);
               doc.removeEventListener("mousemove", onDocMouseMove);
+              if (fontReportTimer.current !== null) {
+                window.clearTimeout(fontReportTimer.current);
+                fontReportTimer.current = null;
+              }
               hideNoteTip();
               appliedRef.current = [];
+              paintedRef.current = { doc: null, hl: null };
             };
-            iframe.addEventListener("load", cleanup, { once: true });
+            cleanupRef.current = cleanup;
           }}
         />
       </div>

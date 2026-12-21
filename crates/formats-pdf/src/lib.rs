@@ -38,6 +38,10 @@ pub const PDF_PAGE_MEDIA_TYPE: &str = "application/pdf-page";
 /// 1440–1600 px is where the samples stop showing any visible loss at the
 /// reader's column width (≤720 CSS px, DPR ≤ 2).
 pub const DEFAULT_PAGE_WIDTH: u32 = 1600;
+/// Width bounds for a requested page raster (shared by the reader protocol
+/// and the diagnostic example).
+pub const MIN_PAGE_WIDTH: u32 = 200;
+pub const MAX_PAGE_WIDTH: u32 = 6000;
 
 pub type Result<T> = std::result::Result<T, PdfError>;
 
@@ -766,8 +770,10 @@ impl PdfDoc {
         let page = pages
             .get(index)
             .ok_or(PdfError::PageOutOfRange(index, self.page_count()))?;
-        let (page_w, _page_h) = page.render_dimensions();
-        let scale = opts.width as f32 / page_w.max(1.0);
+        let (page_w, page_h) = page.render_dimensions();
+        let Some(scale) = render_scale(page_w, page_h, opts.width) else {
+            return Err(PdfError::Encode("页面尺寸异常，无法渲染".into()));
+        };
 
         let t_render = Instant::now();
         let cache = RenderCache::new();
@@ -849,6 +855,26 @@ impl PdfDoc {
             encode_ms,
         })
     }
+}
+
+/// Hard caps for one raster: RGBA memory and encoder dimensions must stay
+/// bounded even when a crafted PDF declares an extreme MediaBox aspect ratio.
+const MAX_RENDER_PIXELS: f64 = 40_000_000.0;
+const MAX_RENDER_SIDE: f64 = 16_384.0;
+
+/// Scale (device px per PDF unit) for a target page width, reduced when the
+/// resulting bitmap would exceed the pixel budget or either side cap. Returns
+/// `None` when even a 1-pixel smaller side cannot fit the side cap (absurd
+/// page aspect ratio).
+fn render_scale(page_w: f32, page_h: f32, target_width: u32) -> Option<f32> {
+    let w = (page_w as f64).max(1.0);
+    let h = (page_h as f64).max(1.0);
+    let desired = target_width.max(1) as f64 / w;
+    let by_side = MAX_RENDER_SIDE / w.max(h);
+    let by_pixels = (MAX_RENDER_PIXELS / (w * h)).sqrt();
+    let scale = desired.min(by_side).min(by_pixels);
+    let min_scale = (1.0 / w).max(1.0 / h);
+    (scale >= min_scale).then_some(scale as f32)
 }
 
 /// Interpreter settings, optionally with a substitute font program used for
@@ -1275,6 +1301,41 @@ pub(crate) mod tests {
         assert_eq!(info.title.as_deref(), Some("Spike Sample"));
         assert_eq!(info.author.as_deref(), Some("Tester"));
         assert!(doc.outline().is_empty(), "no outline in a minimal PDF");
+    }
+
+    #[test]
+    fn render_scale_caps_extreme_page_geometry() {
+        // Normal pages keep the requested width.
+        let normal = render_scale(595.0, 842.0, 1440).unwrap();
+        assert!((normal as f64 - 1440.0 / 595.0).abs() < 1e-4);
+        // 6000px across an A4 page would exceed 40M pixels (and 16k height
+        // once the page is tall): the cap shrinks the scale instead of OOM.
+        let big = render_scale(595.0, 842.0, 6000).unwrap() as f64;
+        let (w, h) = (595.0 * big, 842.0 * big);
+        assert!(w <= MAX_RENDER_SIDE && h <= MAX_RENDER_SIDE, "{w}x{h}");
+        assert!(w * h <= MAX_RENDER_PIXELS * 1.001, "{} px", w * h);
+        // A 1×100000 page cannot keep even 1px on the short side under the
+        // side cap: refuse to render it instead of allocating a huge bitmap.
+        assert!(render_scale(1.0, 100_000.0, 6000).is_none());
+        // A merely tall but renderable page is clamped to the side cap.
+        let tall = render_scale(1.0, 10_000.0, 1600).unwrap() as f64;
+        assert!((10_000.0 * tall) <= MAX_RENDER_SIDE + 1.0);
+        assert!(render_scale(1.0, 10_000.0, 1600).is_some());
+    }
+
+    #[test]
+    fn extreme_pdf_page_is_refused_instead_of_allocating() {
+        let dir = temp_dir("extreme-aspect");
+        let path = dir.join("extreme.pdf");
+        let objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 100000] /Contents 4 0 R >>".to_string(),
+            "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        ];
+        std::fs::write(&path, assemble(&objects)).unwrap();
+        let doc = PdfDoc::open(&path).unwrap();
+        assert!(doc.render_page_png(0, 6000).is_err());
     }
 
     #[test]

@@ -105,9 +105,25 @@ pub fn import_book_to(src: &Path, library: &Path) -> io::Result<PathBuf> {
         .unwrap_or_else(|| format!("book.{DEFAULT_BOOK_EXTENSION}"));
     let dest = lib_n.join(&name);
     if dest.exists() {
-        return Ok(dest);
+        if dest.is_file() {
+            return Ok(dest);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("书库中已有同名目录：{}", dest.display()),
+        ));
     }
-    fs::copy(&src_n, &dest)?;
+    // Copy to a unique sibling first: an interrupted copy must never leave a
+    // truncated file under the destination name that a later import reuses.
+    let tmp = iced_reader_core::temp_sibling_path(&dest);
+    if let Err(err) = fs::copy(&src_n, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(dest)
 }
 
@@ -161,5 +177,21 @@ mod tests {
         let again_named = import_book_to(&second_src, &lib).unwrap();
         assert_eq!(again_named, copied);
         assert_eq!(fs::read(&copied).unwrap(), b"epub-bytes");
+
+        // A same-named directory is an error, not a reusable "book"; no temp
+        // file is left behind.
+        let occupied = lib.join("occupied.epub");
+        fs::create_dir_all(&occupied).unwrap();
+        let occupied_src = src_dir.join("occupied.epub");
+        fs::write(&occupied_src, b"bytes").unwrap();
+        assert!(import_book_to(&occupied_src, &lib).is_err());
+        assert!(occupied.is_dir());
+        let leftovers: Vec<_> = fs::read_dir(&lib)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp leftovers: {leftovers:?}");
     }
 }

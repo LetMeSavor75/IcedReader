@@ -88,8 +88,16 @@ export function sheetSize(
   }
   let height = areaH;
   let width = height * ratio;
-  if (spread === "double" && 2 * width + SHEET_GAP > areaW) {
-    const scale = Math.max(0.05, (areaW - SHEET_GAP) / (2 * width));
+  if (spread === "double") {
+    if (2 * width + SHEET_GAP > areaW) {
+      const scale = Math.max(0.05, (areaW - SHEET_GAP) / (2 * width));
+      width *= scale;
+      height *= scale;
+    }
+  } else if (width > areaW) {
+    // 单页也要塞进阅读区宽：横向页在窄窗口里不能靠 overflow-x: hidden
+    // 裁掉左右两边，按比例整体缩小到宽度贴合。
+    const scale = Math.max(0.05, areaW / width);
     width *= scale;
     height *= scale;
   }

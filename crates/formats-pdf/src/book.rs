@@ -40,8 +40,8 @@ use iced_reader_core::{
 };
 
 use crate::{
-    OutlineNode, PdfDoc, PdfError, RenderOptions, RenderedPage, DEFAULT_PAGE_WIDTH,
-    PDF_PAGE_MEDIA_TYPE,
+    OutlineNode, PdfDoc, PdfError, RenderOptions, RenderedPage, DEFAULT_PAGE_WIDTH, MAX_PAGE_WIDTH,
+    MIN_PAGE_WIDTH, PDF_PAGE_MEDIA_TYPE,
 };
 
 /// Rasterised pages held in memory. A 1440px page is ~150–250 KB of JPEG, so a
@@ -381,7 +381,7 @@ impl Book for PdfBook {
             })
             .filter(|w| *w > 0)
             .unwrap_or(DEFAULT_PAGE_WIDTH)
-            .clamp(200, 6000);
+            .clamp(MIN_PAGE_WIDTH, MAX_PAGE_WIDTH);
         // Same bucketing as the chapter request, so the `<img>` the shell was
         // given and the raster it asks for land on the same cache entry.
         let width = bucket_width(width);
